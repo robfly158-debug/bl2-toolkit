@@ -1,0 +1,21 @@
+{
+  "name": "bl2-toolkit-windows",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.spawnhax.bl2toolkit",
+    "productName": "BL2 Toolkit",
+    "directories": { "output": "dist" },
+    "files": ["main.js", "../web/**/*"],
+    "win": { "target": ["portable"] }
+  }
+}

@@ -1,0 +1,6 @@
+node_modules/
+dist/
+android/android/
+*.apk
+*.exe
+package-lock.json

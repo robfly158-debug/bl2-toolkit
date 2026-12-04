@@ -1,0 +1,6 @@
+{
+  "appId": "com.spawnhax.bl2toolkit",
+  "appName": "BL2 Toolkit",
+  "webDir": "../web",
+  "bundledWebRuntime": false
+}

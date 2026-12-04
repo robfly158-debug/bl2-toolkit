@@ -1,0 +1,579 @@
+/* BL2 Toolkit UI */
+(function () {
+'use strict';
+var B = window.BL2, D = window.BL2DATA, ALM = D.ALM;
+var $ = function (s, r) { return (r || document).querySelector(s); };
+function h(tag, attrs) {
+  var e = document.createElement(tag);
+  if (attrs) for (var k in attrs) {
+    if (k === 'class') e.className = attrs[k]; else if (k === 'text') e.textContent = attrs[k];
+    else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), attrs[k]);
+    else if (k === 'value') e.value = attrs[k]; else e.setAttribute(k, attrs[k]);
+  }
+  for (var i = 2; i < arguments.length; i++) { var c = arguments[i]; if (c == null || c === false) continue; e.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(c) : c); }
+  return e;
+}
+function plat(p) { return p === 'PSVita' ? 'PS4 / PS3 / Vita' : p; }
+var S = { tab: 'files', file: null, name: '', kind: null, platform: 'PC', save: null, prof: null, dirty: false, original: null };
+var CLASS_NAMES = { 'GD_Assassin.Character.CharClass_Assassin': 'Zer0', 'GD_Lilac_PlayerClass.Character.CharClass_LilacPlayerClass': 'Krieg', 'GD_Mercenary.Character.CharClass_Mercenary': 'Salvador', 'GD_Siren.Character.CharClass_Siren': 'Maya', 'GD_Soldier.Character.CharClass_Soldier': 'Axton', 'GD_Tulip_Mechromancer.Character.CharClass_Mechromancer': 'Gaige' };
+
+function toast(msg, ms) { var t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast._t); toast._t = setTimeout(function () { t.style.display = 'none'; }, ms || 3200); }
+function fmt(n) { return Number(n).toLocaleString('en-US'); }
+
+/* ---------- experience (from Gibbed) ---------- */
+function xpFor(level) { if (level <= 1) return 0; function c(l) { return Math.floor((Math.pow(l, 2.8) + 7.33) * 60); } return c(level) - c(1); }
+function levelFor(xp) { var l = 1; while (l < 80 && xp >= xpFor(l + 1)) l++; return l; }
+
+/* ---------- file open / save ---------- */
+function openBytes(name, bytes) {
+  S.original = bytes; S.name = name; S.file = bytes; S.prof = null; S.save = null; S.kind = null; S.dirty = false;
+  var errs = [];
+  try { // profile first: its SHA must verify and the profile structure must parse
+    var p = B.parseProfile(bytes);
+    if (p.shaOk && p.entries.length > 0) { S.kind = 'profile'; S.prof = p; S.tab = 'profile'; fileLine(); render(); toast('Opened profile (' + p.entries.length + ' settings)'); return; }
+  } catch (e) { errs.push('profile: ' + e.message); }
+  try {
+    var det = B.detectPlatform(bytes);
+    S.kind = 'save'; S.platform = det.platform;
+    var m = B.pbParse(det.raw); S.save = { msg: m, raw: det.raw }; S.tab = 'save'; fileLine(); render();
+    toast('Opened ' + plat(det.platform) + ' save'); return;
+  } catch (e) { errs.push('save: ' + e.message); }
+  S.kind = null; fileLine(); render(); toast("Couldn't read that file as a BL2 save or profile.\n" + errs.join(' | '), 7000);
+}
+function fileLine() { $('#fileline').textContent = S.kind ? (S.name + '  ·  ' + (S.kind === 'save' ? plat(S.platform) + ' save' : 'profile') + (S.dirty ? '  ·  unsaved changes' : '')) : 'No file open'; }
+function pick() { var p = $('#picker'); p.value = ''; p.click(); }
+$('#picker').addEventListener('change', function (ev) {
+  var f = ev.target.files[0]; if (!f) return;
+  var r = new FileReader(); r.onload = function () { openBytes(f.name, new Uint8Array(r.result)); }; r.readAsArrayBuffer(f);
+});
+function b64(bytes) { var s = ''; for (var i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+function saveBytes(name, bytes) {
+  var br = window.AndroidBridge;
+  if (!br) { var a = h('a', { href: URL.createObjectURL(new Blob([bytes])), download: name }); document.body.appendChild(a); a.click(); a.remove(); return; }
+  window.__saveReady = function (ok) {
+    if (!ok) { toast('Save cancelled'); return; }
+    try {
+      var CH = 768 * 1024;
+      for (var i = 0; i < bytes.length; i += CH) { if (!br.chunk(b64(bytes.subarray(i, i + CH)))) { br.cancelSave(); toast('Write failed'); return; } }
+      br.endSave();
+    } catch (e) { br.cancelSave(); toast('Save failed: ' + e.message); }
+  };
+  br.beginSave(name, 'application/octet-stream');
+}
+function buildOutput() {
+  if (S.kind === 'save') return B.wrapSave(B.pbSer(S.save.msg), S.platform);
+  var ents = S.prof.entries, data = B.serializeProfile(ents);
+  if (data.length > 9000) throw new Error('Profile would be ' + data.length + ' bytes decompressed — the game treats >9000 as corrupt. Remove some data.');
+  return B.wrapProfile(data);
+}
+function doSave() {
+  try {
+    var out = buildOutput();
+    if (S.kind === 'save') { // verify by re-reading before we hand it over
+      var chk = B.unwrapSave(out, S.platform); if (!B.eq(chk, B.pbSer(S.save.msg))) throw new Error('verification failed');
+    }
+    saveBytes(S.name, out); S.dirty = false; fileLine();
+  } catch (e) { toast('Not saved: ' + e.message, 6000); }
+}
+function dirty() { S.dirty = true; fileLine(); }
+
+/* ---------- item serial decode ---------- */
+function libName(setId, group, ref) {
+  if (!ref) return null; var sid = ref.useSet ? setId : 0, set = ALM.sets[sid]; if (!set) return null;
+  var sl = set[group] && set[group][ref.s]; if (!sl) return null; var a = sl[1][ref.a]; return a ? (sl[0] ? sl[0] + '.' : '') + a : null;
+}
+function tail(p) { return p ? p.split('.').pop() : ''; }
+function describe(serial) {
+  var o; try { o = B.decodeSerial(serial, ALM); } catch (e) { return { ok: false, err: e.message }; }
+  var sid = o.setId, w = o.isWeapon, pg = w ? 'WeaponParts' : 'ItemParts', tg = w ? 'WeaponTypes' : 'ItemTypes';
+  var typeFull = libName(sid, tg, o.refs.type), balFull = libName(sid, 'BalanceDefs', o.refs.balance), manuFull = libName(sid, 'Manufacturers', o.refs.manu);
+  var pnames = w ? D.wParts : D.iParts, prefix = null, title = null;
+  for (var pi = 0; pi < o.parts.length; pi++) {
+    var pf = libName(sid, pg, o.parts[pi]), pe = pf && pnames[pf];
+    if (pe) { if (!prefix && pe[0]) prefix = pe[0]; if (!title && pe[1]) title = pe[1]; }
+  }
+  var tname = w ? (D.wTypes[typeFull] || tail(typeFull)) : (D.items[typeFull] ? D.items[typeFull][0] : tail(typeFull));
+  var nice = tail(balFull).replace(/_/g, ' ');
+  var named = w && title && /_(Legendary|Unique|Seraph|Pearl|Effect)|\.A_Weapons_(Legendary|Unique|Seraph|Pearl|Effects)/i.test(balFull || '');
+  var name = (prefix && !named ? prefix + ' ' : '') + (title || tname || nice || 'Unknown');
+  if (S.platform === 'X360') name = (nice || name) + ' (X360 names unverified)';
+  return { ok: true, o: o, name: name, type: tname || '', manu: tail(manuFull), bal: nice, level: o.level, weapon: w };
+}
+
+
+/* ---------- creating items / codes ---------- */
+var REFIDX = null;
+function refIndex() {
+  if (REFIDX) return REFIDX; REFIDX = {};
+  Object.keys(ALM.sets).forEach(function (sid) {
+    var set = ALM.sets[sid];
+    Object.keys(set).forEach(function (g) { set[g].forEach(function (sl, si) { sl[1].forEach(function (a, ai) {
+      var full = (sl[0] ? sl[0] + '.' : '') + a, k = g + '|' + full; if (!REFIDX[k]) REFIDX[k] = { a: ai, s: si, useSet: Number(sid) !== 0, setId: Number(sid) };
+    }); }); });
+  });
+  return REFIDX;
+}
+function findRef(group, full) { if (!full) return null; var r = refIndex()[group + '|' + full]; if (!r) throw new Error('not in game data: ' + full); return r; }
+function gunSerial(rc, level, uid) {
+  var ix = [findRef('WeaponTypes', rc.t), findRef('BalanceDefs', rc.b), findRef('Manufacturers', rc.m)], parts = [], i, setId = 0;
+  rc.p.forEach(function (p) { parts.push(p ? findRef('WeaponParts', p) : null); });
+  parts.push(null, null); // prefix + title slots stay empty; the name comes from the parts themselves
+  [].concat(ix, parts).forEach(function (r) { if (r && r.setId && !setId) setId = r.setId; });
+  function strip(r) { return r && { a: r.a, s: r.s, useSet: r.useSet }; }
+  var o = { version: ALM.version, isWeapon: true, uniqueId: uid || 0, setId: setId, refs: { type: strip(ix[0]), balance: strip(ix[1]), manu: strip(ix[2]) }, grade: 0, level: level, parts: parts.map(strip) };
+  return B.encodeSerial(o, ALM);
+}
+function codeOf(serial) {
+  var d = B.decodeSerial(serial, ALM); d.uniqueId = 0; var s = B.encodeSerial(d, ALM);
+  return 'BL2(' + b64(s) + ')';
+}
+function serialFromCode(code) {
+  var m = /^\s*BL2\(([A-Za-z0-9+\/=]+)\)\s*$/.exec(code); if (!m) throw new Error('not a BL2(...) code');
+  var bin = atob(m[1]), u = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+}
+function addSerial(serial, where) {
+  var M = S.save.msg, uid = (Math.random() * 0x7fffffff) >>> 0, d = B.decodeSerial(serial, ALM); d.uniqueId = uid;
+  var ser = B.encodeSerial(d, ALM), nm = new B.Msg(), field;
+  if (where === 'bank') { field = 41; nm.setBytes(1, ser); }
+  else if (d.isWeapon) { field = 54; nm.setBytes(1, ser); nm.setInt(2, 0); nm.setInt(3, 1); }
+  else { field = 53; nm.setBytes(1, ser); nm.setInt(2, 1); nm.setInt(3, 0); nm.setInt(4, 1); }
+  M.addSub(field, nm); dirty(); return d;
+}
+function copyText(t) {
+  function fallback() { var ta = h('textarea', { style: 'position:fixed;opacity:0' }); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); toast('Code copied'); }
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function () { toast('Code copied'); }, fallback); else fallback();
+}
+
+/* ---------- Files tab ---------- */
+function viewFiles() {
+  var c = h('div');
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'Open a save or profile' }),
+    h('div', { class: 'drop' }, h('div', { class: 'big', text: '📂' }), h('div', { text: 'Pick a BL2 save (.sav) or profile (profile.bin)' }),
+      h('div', { class: 'mu', style: 'margin:6px 0 12px', text: "In the picker tap ≡ (top left) to switch between Downloads, Google Drive, OneDrive and other storage." }),
+      h('button', { class: 'b', text: 'Choose file…', onclick: pick }))));
+  if (S.kind) {
+    var card = h('div', { class: 'card' }, h('h2', { text: 'Current file' }),
+      h('div', { text: S.name }), h('div', { class: 'mu', text: S.kind === 'save' ? 'Save · platform ' + plat(S.platform) : 'Profile · ' + S.prof.entries.length + ' settings' + (S.prof.shaOk ? '' : ' · SHA1 mismatch') }),
+      h('div', { class: 'row' },
+        h('button', { class: 'b', text: 'Save edited file', onclick: doSave }),
+        h('button', { class: 'b s', text: 'Save untouched backup', onclick: function () { saveBytes(S.name + '.bak', S.original); } })),
+      h('div', { class: 'mu', text: 'Saving opens the system "Save to" screen, so you can send the result straight to Drive/OneDrive or back into the game folder.' }));
+    c.appendChild(card);
+  }
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'About this app' }),
+    h('div', { class: 'mu', text: 'Offline BL2 toolkit: profile editor (from Bagpipe), save editor (from Gibbed\'s Borderlands 2 tools), a gun list and a damage calculator. Nothing leaves your phone — the app has no internet permission. Always keep a backup before overwriting a save.' })));
+  return c;
+}
+
+/* ---------- Profile tab ---------- */
+var PN = window.PNAMES || {};
+var BAR_STATS = ['Max Health', 'Shield Capacity', 'Shield Recharge Delay', 'Shield Recharge Rate', 'Melee Damage', 'Grenade Damage', 'Gun Accuracy', 'Gun Damage', 'Fire Rate', 'Recoil Reduction', 'Reload Speed', 'Elemental Chance', 'Elemental Damage', 'Critical Hit Damage'];
+function pEntry(id, type) { var es = S.prof.entries; for (var i = 0; i < es.length; i++) if (es[i].id === id && (type === undefined || es[i].type === type)) return es[i]; return null; }
+function pSetInt(id, v) { var e = pEntry(id, 1); if (!e) { S.prof.entries.push({ owner: 2, id: id, type: 1, value: v | 0, adv: 0 }); } else e.value = v | 0; dirty(); }
+function goldenKeys() { var e = pEntry(162, 6); if (!e) return null; var s = 0, b = e.value; for (var i = 0; i + 2 < b.length; i += 3) s += b[i + 1] - b[i + 2]; return s; }
+function setGoldenKeys(n) {
+  var out = new Uint8Array(3 * (Math.floor((n - 1) / 255) + 1)), left = n;
+  for (var i = 0; i + 2 < out.length + 0 && i < out.length; i += 3) { if (left > 255) { out[i + 1] = 255; left -= 255; } else { out[i + 1] = Math.max(0, left); break; } }
+  var e = pEntry(162, 6); if (!e) { e = { owner: 2, id: 162, type: 6, value: out, adv: 0 }; S.prof.entries.push(e); } else e.value = out; dirty();
+}
+function numRow(label, val, on, attrs) { var i = h('input', Object.assign({ type: 'number', value: val }, attrs || {})); i.addEventListener('change', function () { on(Number(i.value)); }); return h('div', { class: 'row' }, h('label', { text: label }), i); }
+function viewProfile() {
+  var c = h('div'), P = S.prof;
+  var kc = h('div', { class: 'card' }, h('h2', { text: 'Quick edits' }));
+  var gk = goldenKeys(); if (gk !== null) kc.appendChild(numRow('Golden Keys', gk, function (v) { setGoldenKeys(Math.max(0, Math.min(600000, Math.round(v)))); toast('Golden keys set'); }));
+  if (pEntry(136, 1)) {
+    kc.appendChild(numRow('Badass points (rank × 5)', pEntry(136, 1).value, function (v) { v = Math.max(0, Math.round(v)); pSetInt(136, v); if (pEntry(137, 1)) pSetInt(137, v); render(); }));
+    kc.appendChild(h('div', { class: 'mu', text: 'Badass Rank = points ÷ 5. Negative values crash the game, so they are clamped to 0.' }));
+  }
+  if (pEntry(138, 1)) kc.appendChild(numRow('Badass tokens', pEntry(138, 1).value, function (v) { pSetInt(138, Math.max(0, Math.round(v))); }));
+  if (!kc.querySelector('.row')) kc.appendChild(h('div', { class: 'mu', text: 'No known quick-edit settings in this profile.' }));
+  c.appendChild(kc);
+  var br = pEntry(143, 4);
+  if (br) {
+    var vals = B.barDecode(br.value), card = h('div', { class: 'card' }, h('h2', { text: 'Badass Rank rewards' }), h('div', { class: 'mu', text: 'Redeemed tokens per stat. Bonus shown in-game = tokens^0.75 %.' }));
+    BAR_STATS.forEach(function (nm, i) {
+      var inp = h('input', { type: 'number', value: vals[i], min: 0 }), bon = h('span', { class: 'mu', text: Math.pow(Math.max(0, vals[i]), 0.75).toFixed(1) + '%' });
+      inp.addEventListener('change', function () { vals[i] = Math.max(0, Math.round(Number(inp.value))); br.value = B.barEncode(vals); bon.textContent = Math.pow(vals[i], 0.75).toFixed(1) + '%'; dirty(); });
+      card.appendChild(h('div', { class: 'row' }, h('label', { text: nm }), inp, bon));
+    });
+    c.appendChild(card);
+  }
+  // all entries
+  var t = h('table'); t.appendChild(h('tr', null, h('th', { text: 'ID' }), h('th', { text: 'Setting' }), h('th', { text: 'Value' }), h('th', { text: '' })));
+  P.entries.forEach(function (e, idx) {
+    var nm = PN[e.id] ? PN[e.id][0] : '(unknown)', ty = B.PTYPES[e.type] || ('?' + e.type), vc;
+    if (e.type === 1 || e.type === 8 || e.type === 5 || e.type === 3) { vc = h('input', { type: 'number', step: 'any', value: e.value, style: 'width:100px;padding:5px' }); vc.addEventListener('change', function () { e.value = (e.type === 1 || e.type === 8) ? Math.round(Number(vc.value)) : Number(vc.value); dirty(); }); }
+    else if (e.type === 4) { vc = h('input', { value: e.value, style: 'width:140px;padding:5px' }); vc.addEventListener('change', function () { e.value = vc.value; dirty(); }); }
+    else if (e.type === 6) vc = h('span', { class: 'mu', text: e.value.length + ' bytes' });
+    else vc = h('span', { class: 'mu', text: e.value === undefined ? '—' : String(e.value) });
+    t.appendChild(h('tr', null, h('td', { text: e.id }), h('td', null, h('div', { text: nm }), h('div', { class: 'mu', text: ty })), h('td', null, vc), h('td', null, h('button', { class: 'b d sm', text: '✕', onclick: function () { if (confirm('Remove setting ' + nm + ' (' + e.id + ')?')) { P.entries.splice(idx, 1); dirty(); render(); } } }))));
+  });
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'All settings (' + P.entries.length + ')' }), t));
+  c.appendChild(h('div', { class: 'card' }, h('button', { class: 'b', text: 'Save profile', onclick: doSave }), h('div', { class: 'mu', text: 'Decompressed size: ' + B.serializeProfile(P.entries).length + ' / 9000 bytes' })));
+  return c;
+}
+
+/* ---------- Save tab ---------- */
+var SAVE_FIELDS = { class: 1, level: 2, xp: 3, skill: 4, cur: 6, play: 7, items: 53, weapons: 54, bank: 41, ammo: 11, slots: 13, maxbank: 56, lastpt: 49 };
+function itemsOf(field) { return S.save.msg.all(field); }
+function viewSave() {
+  var c = h('div'), M = S.save.msg;
+  var cls = M.str(1), lvl = M.int(2), xp = M.int(3);
+  var cur = M.packedInts(6); while (cur.length < 5) cur.push(0);
+  var cc = h('div', { class: 'card' }, h('h2', { text: CLASS_NAMES[cls] ? CLASS_NAMES[cls] + ' — character' : 'Character' }));
+  cc.appendChild(numRow('Level (1–80)', lvl, function (v) { v = Math.max(1, Math.min(80, Math.round(v))); M.setInt(2, v); M.setInt(3, xpFor(v)); dirty(); render(); toast('Level ' + v + ' (XP set to match)'); }, { min: 1, max: 80 }));
+  cc.appendChild(numRow('Experience points', xp, function (v) { v = Math.max(0, Math.round(v)); M.setInt(3, v); M.setInt(2, levelFor(v)); dirty(); render(); }));
+  cc.appendChild(numRow('Unspent skill points', M.int(4), function (v) { M.setInt(4, Math.max(0, Math.round(v))); dirty(); }));
+  cc.appendChild(numRow('Playthroughs completed', M.int(7), function (v) { M.setInt(7, Math.max(0, Math.round(v))); dirty(); }));
+  cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM)', M.int(49, 1), function (v) { M.setInt(49, Math.max(1, Math.min(3, Math.round(v)))); dirty(); }));
+  c.appendChild(cc);
+  var cu = h('div', { class: 'card' }, h('h2', { text: 'Currency' }));
+  [['Credits', 0], ['Eridium', 1], ['Seraph Crystals', 2], ['Torgue Tokens', 4]].forEach(function (p) {
+    cu.appendChild(numRow(p[0], cur[p[1]], function (v) { var cc2 = M.packedInts(6); while (cc2.length < 13) cc2.push(0); cc2[p[1]] = Math.max(0, Math.min(2147483647, Math.round(v))); M.setPackedInts(6, cc2); dirty(); }));
+  });
+  c.appendChild(cu);
+  var cap = h('div', { class: 'card' }, h('h2', { text: 'Capacity' }));
+  var slot = M.first(13) ? M.sub(M.first(13)) : null;
+  if (slot) cap.appendChild(numRow('Backpack slots', slot.int(1), function (v) { slot.setInt(1, Math.max(1, Math.min(255, Math.round(v)))); dirty(); }));
+  if (M.first(56)) cap.appendChild(numRow('Bank slots', M.int(56), function (v) { M.setInt(56, Math.max(0, Math.min(255, Math.round(v)))); dirty(); }));
+  if (cap.querySelector('.row')) c.appendChild(cap);
+  // ammo
+  var ammo = M.all(11);
+  if (ammo.length) {
+    var ac = h('div', { class: 'card' }, h('h2', { text: 'Ammo & upgrades (SDUs)' }), h('div', { class: 'mu', text: 'Amount is current ammo; level is the SDU upgrade level.' }));
+    ammo.forEach(function (e) {
+      var r = M.sub(e), nm = tail(r.str(1)).replace(/^Ammo_|^Res_/, '').replace(/_/g, ' ');
+      var ai = h('input', { type: 'number', value: Math.round(r.float(3)) }), ui = h('input', { type: 'number', value: r.int(4), style: 'width:60px' });
+      ai.addEventListener('change', function () { r.setFloat(3, Math.max(0, Number(ai.value))); dirty(); });
+      ui.addEventListener('change', function () { r.setInt(4, Math.max(0, Math.round(Number(ui.value)))); dirty(); });
+      ac.appendChild(h('div', { class: 'row' }, h('label', { text: nm }), ai, ui));
+    });
+    c.appendChild(ac);
+  }
+  var ac2 = h('div', { class: 'card' }, h('h2', { text: 'Add items by code' }), h('div', { class: 'mu', text: 'Paste BL2(…) codes, one per line (Loot Lemon, Gibbed and most community sites use this format).' }));
+  var ta = h('textarea', { rows: 3, style: 'width:100%;margin:8px 0', placeholder: 'BL2(BAMAAAAA…)' });
+  var bankChk = h('input', { type: 'checkbox' });
+  ac2.appendChild(ta);
+  ac2.appendChild(h('div', { class: 'row' }, h('label', { text: 'Put in the bank instead of the backpack' }), bankChk));
+  ac2.appendChild(h('button', { class: 'b', text: 'Add to save', onclick: function () {
+    var lines = ta.value.split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean), ok = 0, errs = [];
+    lines.forEach(function (ln, i) { try { addSerial(serialFromCode(ln), bankChk.checked ? 'bank' : 'pack'); ok++; } catch (e) { errs.push('line ' + (i + 1) + ': ' + e.message); } });
+    render(); toast('Added ' + ok + ' item(s)' + (errs.length ? '\n' + errs.join('\n') : ''), errs.length ? 7000 : 3200);
+  } }));
+  c.appendChild(ac2);
+  // inventory
+  var inv = h('div', { class: 'card' }, h('h2', { text: 'Inventory' }));
+  var groups = [['Weapons', 54, 'weapon'], ['Items (shields, grenades, relics, mods)', 53, 'item'], ['Bank', 41, 'bank']];
+  var bulk = h('div', { class: 'row' }, h('label', { text: 'Set every gun/item to level' }), h('input', { id: 'bulkLvl', type: 'number', min: 1, max: 127, value: lvl, style: 'max-width:80px' }),
+    h('button', { class: 'b s sm', text: 'Apply', onclick: bulkLevel }));
+  inv.appendChild(bulk);
+  groups.forEach(function (g) {
+    var list = M.all(g[1]); inv.appendChild(h('div', { class: 'mu', style: 'margin-top:10px', text: g[0] + ' (' + list.length + ')' }));
+    list.forEach(function (e) { inv.appendChild(itemRow(M, g[1], e)); });
+  });
+  c.appendChild(inv);
+  c.appendChild(h('div', { class: 'card' }, h('button', { class: 'b', text: 'Save edited save file', onclick: doSave }),
+    h('div', { class: 'mu', text: 'Output is verified by re-reading it before it is written.' })));
+  return c;
+}
+function serialOf(M, e) { var s = M.sub(e); return s.bytes(1); }
+function itemRow(M, field, e) {
+  var sub = M.sub(e), ser = sub.bytes(1), d = ser ? describe(ser) : { ok: false, err: 'no serial' };
+  var row = h('div', { class: 'item' });
+  if (!d.ok) { row.appendChild(h('div', { class: 't', text: 'Unreadable item' })); row.appendChild(h('div', { class: 'mu', text: d.err + ' — left untouched.' })); }
+  else {
+    row.appendChild(h('div', { class: 't', text: d.name }));
+    row.appendChild(h('div', { class: 'mu', text: [d.type, d.manu, d.weapon ? 'weapon' : 'gear'].filter(Boolean).join(' · ') + (d.bal ? '  ·  ' + d.bal : '') }));
+    var li = h('input', { type: 'number', min: 1, max: 127, value: d.level });
+    li.addEventListener('change', function () { setItemLevel(sub, d, Math.max(1, Math.min(127, Math.round(Number(li.value)))), e); });
+    var r = h('div', { class: 'r' }, h('span', { class: 'mu', text: 'Lvl' }), li);
+    if (field === 53 && sub.first(2)) { var q = h('input', { type: 'number', min: 1, value: sub.int(2, 1) }); q.addEventListener('change', function () { sub.setInt(2, Math.max(1, Math.round(Number(q.value)))); dirty(); }); r.appendChild(h('span', { class: 'mu', text: 'Qty' })); r.appendChild(q); }
+    r.appendChild(h('button', { class: 'b s sm', text: 'Copy code', onclick: function () { try { copyText(codeOf(sub.bytes(1))); } catch (er) { toast('No code: ' + er.message); } } }));
+    r.appendChild(h('button', { class: 'b s sm', text: 'Duplicate', onclick: function () { dupItem(M, field, e, d); } }));
+    r.appendChild(h('button', { class: 'b d sm', text: 'Delete', onclick: function () { if (confirm('Delete ' + d.name + '?')) { M.remove(e); dirty(); render(); } } }));
+    row.appendChild(r);
+  }
+  return row;
+}
+function setItemLevel(sub, d, lv, e) {
+  try { var o = JSON.parse(JSON.stringify(d.o)); o.level = lv; var ns = B.encodeSerial(o, ALM); sub.setBytes(1, ns); dirty(); }
+  catch (er) { toast('Could not change level: ' + er.message); }
+}
+function dupItem(M, field, e, d) {
+  try {
+    var src = M.sub(e), o = JSON.parse(JSON.stringify(d.o)); o.uniqueId = (Math.random() * 0x7fffffff) >>> 0;
+    var ns = B.encodeSerial(o, ALM), nm = new B.Msg(src.entries.map(function (x) { return Object.assign({}, x); }));
+    nm.setBytes(1, ns); if (field === 54) { if (nm.first(2)) nm.setInt(2, 0); } else if (nm.first(3)) nm.setInt(3, 0); // not equipped
+    M.addSub(field, nm); dirty(); render(); toast('Duplicated ' + d.name);
+  } catch (er) { toast('Could not duplicate: ' + er.message, 5000); }
+}
+function bulkLevel() {
+  var lv = Math.max(1, Math.min(127, Math.round(Number($('#bulkLvl').value)))), M = S.save.msg, n = 0, bad = 0;
+  [54, 53].forEach(function (f) { M.all(f).forEach(function (e) {
+    var sub = M.sub(e), ser = sub.bytes(1); if (!ser) return; var d = describe(ser);
+    if (!d.ok || d.weapon === undefined) { bad++; return; }
+    try { var o = JSON.parse(JSON.stringify(d.o)); o.level = lv; sub.setBytes(1, B.encodeSerial(o, ALM)); n++; } catch (er) { bad++; }
+  }); });
+  dirty(); render(); toast('Set ' + n + ' items to level ' + lv + (bad ? ' (' + bad + ' skipped)' : ''));
+}
+
+/* ---------- Guns tab ---------- */
+var GF = { q: '', type: '', manu: '', rar: '', el: '', lvl: 50 };
+function viewGuns() {
+  var G = window.BL2GUNS, c = h('div');
+  function opts(arr, cur) { return arr.map(function (v) { return h('option', { value: v, text: v || 'All' }); }); }
+  var types = [''].concat(Array.from(new Set(G.map(function (g) { return g[1]; }))).sort()), manus = [''].concat(Array.from(new Set([].concat.apply([], G.map(function (g) { return g[2]; })))).sort()),
+    rars = ['', 'Pearlescent', 'Seraph', 'Legendary', 'E-tech', 'Unique'], els = ['', 'Fire', 'Shock', 'Corrosive', 'Slag', 'Explosive'];
+  function sel(key, arr) { var s = h('select', null); opts(arr).forEach(function (o) { s.appendChild(o); }); s.value = GF[key]; s.addEventListener('change', function () { GF[key] = s.value; renderList(); }); return s; }
+  var q = h('input', { type: 'search', placeholder: 'Search gun name…', value: GF.q }); q.addEventListener('input', function () { GF.q = q.value; renderList(); });
+  var lv = h('input', { type: 'number', min: 1, max: 127, value: GF.lvl, style: 'width:80px' }); lv.addEventListener('change', function () { GF.lvl = Math.max(1, Math.min(127, Math.round(Number(lv.value)))); });
+  c.appendChild(h('div', { class: 'card sbar' }, q, h('div', { class: 'row' }, h('label', { text: 'Level for codes / added guns' }), lv), h('div', { class: 'grid2', style: 'margin-top:8px' }, sel('type', types), sel('manu', manus), sel('rar', rars), sel('el', els))));
+  var list = h('div'), cnt = h('div', { class: 'mu', style: 'margin:0 2px 8px' });
+  c.appendChild(cnt); c.appendChild(list);
+  function renderList() {
+    list.textContent = '';
+    var ql = GF.q.toLowerCase(), res = G.filter(function (g) { return (!ql || g[0].toLowerCase().indexOf(ql) >= 0) && (!GF.type || g[1] === GF.type) && (!GF.manu || g[2].indexOf(GF.manu) >= 0) && (!GF.rar || g[3] === GF.rar) && (!GF.el || g[4].indexOf(GF.el) >= 0); });
+    var order = { Pearlescent: 0, Seraph: 1, Legendary: 2, 'E-tech': 3, Unique: 4 };
+    res.sort(function (a, b) { return (order[a[3]] - order[b[3]]) || a[0].localeCompare(b[0]); });
+    cnt.textContent = res.length + ' of ' + G.length + ' named guns';
+    res.slice(0, 200).forEach(function (g) {
+      var rc = g[5], btns = h('div', { class: 'r' });
+      if (rc) {
+        btns.appendChild(h('button', { class: 'b s sm', text: 'Copy code', onclick: function () { try { copyText(codeOf(gunSerial(rc, GF.lvl, 0))); } catch (e) { toast('Could not build: ' + e.message, 5000); } } }));
+        btns.appendChild(h('button', { class: 'b sm', text: S.kind === 'save' ? 'Add to my save' : 'Add (open a save first)', onclick: function () {
+          if (S.kind !== 'save') { toast('Open a save on the Files tab first'); return; }
+          try { addSerial(gunSerial(rc, GF.lvl, 0), 'pack'); toast('Added ' + g[0] + ' (level ' + GF.lvl + ') to the backpack'); } catch (e) { toast('Could not add: ' + e.message, 5000); }
+        } }));
+      }
+      list.appendChild(h('div', { class: 'item' }, h('div', { class: 't' }, g[0], ' ', h('span', { class: 'pill ' + g[3], text: g[3] })),
+        h('div', { class: 'mu', text: g[1] + ' · ' + (g[2].join(', ') || '—') + (g[4].length ? ' · ' + g[4].join(' / ') : '') }), btns));
+    });
+    if (res.length > 200) list.appendChild(h('div', { class: 'mu', text: 'Showing 200 — narrow the filters to see the rest.' }));
+  }
+  renderList();
+  c.appendChild(h('div', { class: 'mu', text: 'Built from the game\'s own data files (via Gibbed\'s dumps). Codes are generated here, not copied from any website: each gun gets the parts the game data lists for it, so stats/part rolls can differ from a specific Loot Lemon roll — paste a Loot Lemon code on the Save tab if you want that exact roll.' }));
+  return c;
+}
+
+/* ---------- Calculator ---------- */
+var MULT = { // Prima Games BL2 impact multipliers: [flesh, armor, shield]
+  Normal: { None: [1, 1, 1], Explosive: [1, 1, .8], Fire: [1.5, .75, .75], Shock: [1, 1, 2], Corrosive: [.9, 1.5, .75], Slag: [1, 1, 1] },
+  TVHM: { None: [1, 1, 1], Explosive: [1, 1, .8], Fire: [1.75, .4, .4], Shock: [1, 1, 2.5], Corrosive: [.6, 1.75, .4], Slag: [1, 1, 1] }
+};
+var CS = { diff: 'TVHM', slag: false, hp: 100000, builds: [
+  { name: 'Gun A', dmg: 1000, pellets: 1, rate: 5, mag: 20, reload: 2.5, ammo: 1, crit: 2, critRate: 20, add: 0, mults: '', el: 'None', dot: 0 },
+  { name: 'Gun B', dmg: 1500, pellets: 1, rate: 3.5, mag: 12, reload: 2.2, ammo: 1, crit: 2, critRate: 20, add: 0, mults: '', el: 'Fire', dot: 0 }] };
+function calcBuild(b) {
+  var T = MULT[CS.diff] || MULT.TVHM, em = T[b.el] || T.None;
+  var addF = 1 + b.add / 100, mF = 1; String(b.mults).split(/[ ,]+/).filter(Boolean).forEach(function (x) { var v = Number(x); if (v > 0) mF *= v; });
+  var critF = 1 + (b.critRate / 100) * (b.crit - 1);
+  var perShotBase = b.dmg * b.pellets * addF * mF * critF, res = { targets: [] };
+  ['Flesh', 'Armor', 'Shield'].forEach(function (nm, i) {
+    var slagF = (CS.slag && b.el !== 'Slag') ? 2 : 1, ps = perShotBase * em[i] * slagF, spm = Math.max(1, Math.floor(b.mag / Math.max(1, b.ammo)));
+    var burst = ps * b.rate + b.dot * em[i] * slagF, mt = spm / b.rate, sust = (spm * ps + b.dot * em[i] * slagF * (mt + b.reload)) / (mt + b.reload);
+    var shots = Math.ceil(CS.hp / ps), ttk = shots / b.rate + b.reload * Math.floor((shots - 1) / spm);
+    res.targets.push({ nm: nm, mult: em[i] * slagF, ps: ps, burst: burst, sust: sust, ttk: ttk, magdmg: spm * ps });
+  });
+  return res;
+}
+function viewCalc() {
+  var c = h('div');
+  var top = h('div', { class: 'card' }, h('h2', { text: 'Fight settings' }));
+  var seg = h('div', { class: 'seg' }); ['Normal', 'TVHM', 'UVHM'].forEach(function (d) { seg.appendChild(h('button', { class: CS.diff === d ? 'on' : '', text: d, onclick: function () { CS.diff = d === 'UVHM' ? 'TVHM' : d; CS.diffLabel = d; render(); } })); });
+  if (CS.diffLabel === 'UVHM') { seg.children[2].className = 'on'; seg.children[1].className = ''; }
+  top.appendChild(seg);
+  var slag = h('input', { type: 'checkbox' }); slag.checked = CS.slag; slag.addEventListener('change', function () { CS.slag = slag.checked; out(); });
+  top.appendChild(h('div', { class: 'row' }, h('label', { text: 'Target is slagged (×2 non-slag damage)' }), slag));
+  top.appendChild(numRow('Enemy health to kill', CS.hp, function (v) { CS.hp = Math.max(1, v); out(); }));
+  top.appendChild(h('div', { class: 'mu', text: 'Element multipliers come from the Prima BL2 guide (Normal and True Vault Hunter). UVHM uses the TVHM table — treat UVHM numbers as approximate.' }));
+  c.appendChild(top);
+  var outBox = h('div', { class: 'card' });
+  c.appendChild(outBox);
+  CS.builds.forEach(function (b, bi) {
+    var card = h('div', { class: 'card' }, h('h2', { text: b.name }));
+    function f(label, key, step) { return numRow(label, b[key], function (v) { b[key] = v; out(); }, { step: step || 'any' }); }
+    card.appendChild(f('Damage per pellet/bullet', 'dmg')); card.appendChild(f('Pellets per shot', 'pellets', 1)); card.appendChild(f('Fire rate (shots/s)', 'rate')); card.appendChild(f('Magazine size', 'mag', 1));
+    card.appendChild(f('Ammo used per shot', 'ammo', 1)); card.appendChild(f('Reload time (s)', 'reload')); card.appendChild(f('Crit damage multiplier (×)', 'crit')); card.appendChild(f('Shots that crit (%)', 'critRate'));
+    card.appendChild(f('Additive damage bonus (%) — class mod, relic, skills', 'add'));
+    var mi = h('input', { value: b.mults, placeholder: 'e.g. 1.5, 1.2' }); mi.addEventListener('change', function () { b.mults = mi.value; out(); });
+    card.appendChild(h('div', { class: 'row' }, h('label', { text: 'Separate multipliers (×, comma list)' }), mi));
+    var es = h('select', null); ['None', 'Fire', 'Shock', 'Corrosive', 'Explosive', 'Slag'].forEach(function (x) { es.appendChild(h('option', { value: x, text: x })); }); es.value = b.el; es.addEventListener('change', function () { b.el = es.value; out(); });
+    card.appendChild(h('div', { class: 'row' }, h('label', { text: 'Element' }), es)); card.appendChild(f('Elemental DoT damage per second', 'dot'));
+    c.appendChild(card);
+  });
+  function out() {
+    outBox.textContent = ''; outBox.appendChild(h('h2', { text: 'Results vs ' + (CS.diffLabel || CS.diff) }));
+    var t = h('table'); t.appendChild(h('tr', null, h('th', { text: '' }), h('th', { text: 'Gun A' }), h('th', { text: 'Gun B' })));
+    var A = calcBuild(CS.builds[0]), Bb = calcBuild(CS.builds[1]);
+    function line(lbl, fn) { t.appendChild(h('tr', null, h('td', { text: lbl }), h('td', null, fn(A)), h('td', null, fn(Bb)))); }
+    ['Flesh', 'Armor', 'Shield'].forEach(function (nm, i) {
+      t.appendChild(h('tr', null, h('td', { colspan: 3, class: 'warn', text: 'vs ' + nm + '  (×' + A.targets[i].mult.toFixed(2) + ' / ×' + Bb.targets[i].mult.toFixed(2) + ')' })));
+      line('Damage per shot', function (r) { return fmt(Math.round(r.targets[i].ps)); }); line('Burst DPS', function (r) { return fmt(Math.round(r.targets[i].burst)); });
+      line('Sustained DPS', function (r) { return fmt(Math.round(r.targets[i].sust)); }); line('Damage per mag', function (r) { return fmt(Math.round(r.targets[i].magdmg)); });
+      line('Time to kill', function (r) { return r.targets[i].ttk.toFixed(1) + ' s'; });
+    });
+    outBox.appendChild(t);
+  }
+  out();
+  return c;
+}
+
+
+/* ---------- Build tab (gear builder) ---------- */
+var BS = { kind: 'w', type: '', bal: '', balQ: '', level: 50, legit: true, parts: {}, out: null, imp: '' };
+var WSL = [['body', 'Body'], ['grip', 'Grip'], ['barrel', 'Barrel'], ['sight', 'Sight'], ['stock', 'Stock'], ['elemental', 'Element'], ['accessory1', 'Accessory 1'], ['accessory2', 'Accessory 2'], ['material', 'Material']];
+var ISL = [['alpha', 'Part 1 (alpha)'], ['beta', 'Part 2 (beta)'], ['gamma', 'Part 3 (gamma)'], ['delta', 'Part 4 (delta)'], ['epsilon', 'Part 5 (epsilon)'], ['zeta', 'Part 6 (zeta)'], ['eta', 'Part 7 (eta)'], ['theta', 'Part 8 (theta)'], ['material', 'Material']];
+var OPTIONAL = { elemental: 1, accessory1: 1, accessory2: 1 };
+function BB() { return window.BL2B; }
+function bTypes() { return BS.kind === 'w' ? BB().W : BB().I; }
+function slotsOf() { return BS.kind === 'w' ? WSL : ISL; }
+function pretty(p) { return tail(p).replace(/_/g, ' '); }
+function partLabel(full) {
+  var pe = (BS.kind === 'w' ? D.wParts : D.iParts)[full], extra = pe ? [pe[0], pe[1]].filter(Boolean).join(' / ') : '';
+  return pretty(full) + (extra ? '  —  ' + extra : '');
+}
+function typeLabel(k, t) {
+  var m = t.b.length && t.b[0][1] ? tail(t.b[0][1]) : '';
+  return BS.kind === 'w' ? ((m ? m + ' ' : '') + (t.n || tail(k))) + '  (' + tail(k) + ')' : (t.n || tail(k)) + '  (' + tail(k) + ')';
+}
+function curTypeObj() { return bTypes()[BS.type] || null; }
+function curBal() { var t = curTypeObj(); if (!t) return null; for (var i = 0; i < t.b.length; i++) if (t.b[i][0] === BS.bal) return t.b[i]; return null; }
+function slotList(slot) { // names allowed for this slot
+  var t = curTypeObj(), bl = curBal(), P = BB().P;
+  if (!BS.legit) {
+    var want = slot, pe = BS.kind === 'w' ? D.wParts : D.iParts, out = [];
+    Object.keys(pe).forEach(function (k) { if (String(pe[k][2]).toLowerCase() === want) out.push(k); });
+    return out.sort();
+  }
+  var idx = bl && bl[2][slot] ? bl[2][slot] : (t && t.l[slot] || []);
+  return idx.map(function (i) { return P[i]; });
+}
+function pickDefaults() {
+  var bl = curBal(), manu = bl && bl[1] ? tail(bl[1]).toLowerCase() : '';
+  BS.parts = {};
+  slotsOf().forEach(function (sl) {
+    var l = slotList(sl[0]), pick = '';
+    if (l.length) { pick = l[0]; if (manu) for (var i = 0; i < l.length; i++) if (l[i].toLowerCase().indexOf(manu) >= 0) { pick = l[i]; break; } }
+    BS.parts[sl[0]] = pick;
+  });
+}
+function setType(k) {
+  BS.type = k; var t = curTypeObj(); BS.bal = ''; BS.balQ = '';
+  if (t) { var bs = t.b.slice().sort(function (a, b) { return a[0].length - b[0].length || (a[0] < b[0] ? -1 : 1); }); BS.bal = bs.length ? bs[0][0] : ''; }
+  pickDefaults(); BS.out = null;
+}
+function buildSerial() {
+  var w = BS.kind === 'w', bl = curBal(), set = 0, refs = {};
+  if (!BS.type || !bl) throw new Error('pick a type and a base first');
+  var rType = findRef(w ? 'WeaponTypes' : 'ItemTypes', BS.type), rBal = findRef('BalanceDefs', bl[0]), rMan = bl[1] ? findRef('Manufacturers', bl[1]) : null;
+  var ps = slotsOf().map(function (sl) { var p = BS.parts[sl[0]]; return p ? findRef(w ? 'WeaponParts' : 'ItemParts', p) : null; });
+  ps.push(null, null);
+  [rType, rBal, rMan].concat(ps).forEach(function (r) { if (r && r.setId) { if (set && set !== r.setId) throw new Error('these parts come from different DLC packs and can\'t share one gun'); set = r.setId; } });
+  function st(r) { return r && { a: r.a, s: r.s, useSet: r.useSet }; }
+  var lvl = Math.max(1, Math.min(127, Math.round(Number(BS.level) || 1)));
+  return B.encodeSerial({ version: ALM.version, isWeapon: w, uniqueId: 0, setId: set, refs: { type: st(rType), balance: st(rBal), manu: st(rMan) }, grade: 0, level: lvl, parts: ps.map(st) }, ALM);
+}
+function loadSerialIntoBuilder(serial) {
+  var o = B.decodeSerial(serial, ALM), w = o.isWeapon, sid = o.setId;
+  BS.kind = w ? 'w' : 'i'; BS.level = o.level;
+  var tk = libName(sid, w ? 'WeaponTypes' : 'ItemTypes', o.refs.type), bk = libName(sid, 'BalanceDefs', o.refs.balance);
+  var ok = true;
+  if (!tk || !bTypes()[tk]) { throw new Error('that code uses a ' + (w ? 'weapon' : 'item') + ' type the builder doesn\'t know: ' + (tk || '?')); }
+  BS.type = tk; BS.bal = bk || ''; var bal = curBal();
+  if (!bal) { ok = false; var t = curTypeObj(); t.b.push([bk || 'unknown', '', {}]); BS.bal = bk || 'unknown'; }
+  var pg = w ? 'WeaponParts' : 'ItemParts'; BS.parts = {};
+  slotsOf().forEach(function (sl, i) { var f = libName(sid, pg, o.parts[i]); BS.parts[sl[0]] = f || ''; });
+  slotsOf().forEach(function (sl) { var p = BS.parts[sl[0]]; if (p && slotList(sl[0]).indexOf(p) < 0) ok = false; });
+  BS.legit = ok; BS.out = null; return ok;
+}
+function showResult() {
+  var ser = buildSerial(), d = describe(ser); BS.out = { ser: ser, d: d, code: 'BL2(' + b64(ser) + ')' };
+}
+function viewBuild() {
+  var c = h('div'); if (!BB()) return h('div', { class: 'card bad', text: 'Builder data missing.' });
+  var w = BS.kind === 'w';
+  var kindSel = h('select', { onchange: function () { BS.kind = kindSel.value; BS.type = ''; BS.parts = {}; BS.out = null; var ks = Object.keys(bTypes()); setType(ks[0]); render(); } },
+    h('option', { value: 'w', text: 'Weapon' }), h('option', { value: 'i', text: 'Shield / grenade mod / relic / class mod' })); kindSel.value = BS.kind;
+  if (!BS.type) { var ks0 = Object.keys(bTypes()); setType(ks0.filter(function (k) { return /Pistol/.test(k) && /Jakobs/.test(k); })[0] || ks0[0]); }
+  var tsel = h('select', { onchange: function () { setType(tsel.value); render(); } });
+  var cats = {}; Object.keys(bTypes()).forEach(function (k) { var t = bTypes()[k], cat = t.c || 'Other'; (cats[cat] = cats[cat] || []).push(k); });
+  Object.keys(cats).sort().forEach(function (cat) { var g = h('optgroup', { label: cat }); cats[cat].sort().forEach(function (k) { g.appendChild(h('option', { value: k, text: typeLabel(k, bTypes()[k]) })); }); tsel.appendChild(g); });
+  tsel.value = BS.type;
+  var t = curTypeObj(), bals = t ? t.b.slice().sort(function (a, b) { return a[0].length - b[0].length || (a[0] < b[0] ? -1 : 1); }) : [];
+  var q = BS.balQ.toLowerCase(); if (q) bals = bals.filter(function (b) { return b[0].toLowerCase().indexOf(q) >= 0 || b[0] === BS.bal; });
+  var bsel = h('select', { onchange: function () { BS.bal = bsel.value; pickDefaults(); BS.out = null; render(); } });
+  bals.forEach(function (b) { bsel.appendChild(h('option', { value: b[0], text: pretty(b[0]) + (b[1] ? '  [' + tail(b[1]) + ']' : '') })); });
+  bsel.value = BS.bal;
+  var bq = h('input', { type: 'search', placeholder: 'filter bases (e.g. Legendary, Maggie, Rare)', value: BS.balQ }); bq.addEventListener('change', function () { BS.balQ = bq.value; render(); });
+  var lv = h('input', { type: 'number', min: 1, max: 127, value: BS.level }); lv.addEventListener('change', function () { BS.level = lv.value; });
+  var leg = h('input', { type: 'checkbox' }); leg.checked = BS.legit; leg.addEventListener('change', function () { BS.legit = leg.checked; if (BS.legit) pickDefaults(); BS.out = null; render(); });
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'Gear builder' }),
+    h('div', { class: 'mu', text: '1) kind → 2) type → 3) base (the exact gun/rarity tier) → 4) level → 5) parts → Generate. The code works in the Save tab’s “Add items by code” or here via Add to my save.' }),
+    h('div', { class: 'row' }, h('label', { text: 'Kind' }), kindSel), h('div', { class: 'row' }, h('label', { text: 'Type' }), tsel),
+    h('div', { class: 'row' }, h('label', { text: 'Base' }), bsel), h('div', { class: 'row' }, h('label', { text: '' }), bq),
+    h('div', { class: 'row' }, h('label', { text: 'Level' }), lv),
+    h('div', { class: 'row' }, h('label', { text: 'Validator (only game-legal parts)' }), leg),
+    BS.legit ? h('div', { class: 'mu', text: 'On: each part box only lists parts the game itself allows on this base.' })
+             : h('div', { class: 'mu warn', text: 'OFF: any part can go on any type. Mismatched builds can freeze or crash the game, or the gun can come out blank/invisible. Back up your save first.' })));
+  var pc = h('div', { class: 'card' }, h('h2', { text: 'Parts' }));
+  slotsOf().forEach(function (sl) {
+    var l = slotList(sl[0]); if (BS.legit && !l.length) return;
+    var sel = h('select', { onchange: function () { BS.parts[sl[0]] = sel.value; BS.out = null; } });
+    if (!BS.legit || OPTIONAL[sl[0]]) sel.appendChild(h('option', { value: '', text: '(none)' }));
+    l.forEach(function (p) { sel.appendChild(h('option', { value: p, text: partLabel(p) })); });
+    if (BS.parts[sl[0]] && l.indexOf(BS.parts[sl[0]]) < 0) sel.appendChild(h('option', { value: BS.parts[sl[0]], text: partLabel(BS.parts[sl[0]]) }));
+    sel.value = BS.parts[sl[0]] || '';
+    pc.appendChild(h('div', { class: 'row' }, h('label', { text: sl[1] }), sel));
+  });
+  pc.appendChild(h('div', { class: 'row' }, h('button', { class: 'b s', text: 'Reset parts', onclick: function () { pickDefaults(); BS.out = null; render(); } }),
+    h('button', { class: 'b s', text: 'Randomize', onclick: function () { slotsOf().forEach(function (sl) { var l = slotList(sl[0]); if (l.length) BS.parts[sl[0]] = l[Math.floor(Math.random() * l.length)]; }); BS.out = null; render(); } }),
+    h('button', { class: 'b', text: 'Generate', onclick: function () { try { showResult(); } catch (e) { BS.out = { err: e.message }; } render(); } })));
+  c.appendChild(pc);
+  if (BS.out) {
+    var oc = h('div', { class: 'card' }, h('h2', { text: 'Result' }));
+    if (BS.out.err) oc.appendChild(h('div', { class: 'bad', text: 'Could not build: ' + BS.out.err }));
+    else {
+      var d = BS.out.d;
+      oc.appendChild(h('div', { class: 'item' }, h('div', { class: 't', text: d.name }), h('div', { class: 'mu', text: (d.type || '') + ' · ' + (d.manu || '—') + ' · level ' + d.level + ' · ' + (BS.legit ? 'validated parts' : 'VALIDATOR OFF') })));
+      var ul = h('div', { class: 'mu' });
+      slotsOf().forEach(function (sl) { var p = BS.parts[sl[0]]; if (p) ul.appendChild(h('div', { text: sl[1] + ': ' + pretty(p) })); });
+      oc.appendChild(ul);
+      var code = h('textarea', { rows: 3, readonly: 'readonly', style: 'width:100%;margin:8px 0' }); code.value = BS.out.code; oc.appendChild(code);
+      oc.appendChild(h('div', { class: 'row' }, h('button', { class: 'b', text: 'Copy code', onclick: function () { copyText(BS.out.code); } }),
+        h('button', { class: 'b s', text: S.kind === 'save' ? 'Add to my save' : 'Add (open a save first)', onclick: function () {
+          if (S.kind !== 'save') { toast('Open a save on the Files tab first'); return; }
+          try { addSerial(BS.out.ser, 'pack'); toast('Added ' + BS.out.d.name + ' to the backpack'); } catch (e) { toast('Could not add: ' + e.message, 5000); } } })));
+      oc.appendChild(h('div', { class: 'mu', text: 'Stats: this game’s data files hold part names and compatibility but not damage/accuracy numbers, so no computed stats are shown here.' }));
+    }
+    c.appendChild(oc);
+  }
+  var ia = h('textarea', { rows: 2, style: 'width:100%;margin:8px 0', placeholder: 'BL2(…) — load an existing gun into the builder' }); ia.value = BS.imp;
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'Load a code into the builder' }), ia, h('button', { class: 'b s', text: 'Load', onclick: function () {
+    try { BS.imp = ia.value; var ok = loadSerialIntoBuilder(serialFromCode(ia.value)); toast(ok ? 'Loaded' : 'Loaded — it doesn\'t match the game\'s part rules, so the validator is off'); } catch (e) { toast('Could not load: ' + e.message, 5000); }
+    render(); } })));
+  return c;
+}
+
+/* ---------- shell ---------- */
+var TABS = [['files', '📂', 'Files'], ['profile', '👤', 'Profile'], ['save', '💾', 'Save'], ['guns', '🔫', 'Guns'], ['build', '🛠', 'Build'], ['calc', '🧮', 'Calc']];
+function renderNav() {
+  var n = $('#nav'); n.textContent = '';
+  TABS.forEach(function (t) { n.appendChild(h('button', { class: S.tab === t[0] ? 'on' : '', onclick: function () { S.tab = t[0]; render(); window.scrollTo(0, 0); } }, h('span', { class: 'i', text: t[1] }), t[2])); });
+}
+function needFile(kind) { return h('div', { class: 'card' }, h('h2', { text: kind === 'save' ? 'Save editor' : 'Profile editor' }), h('div', { class: 'mu', text: 'Open a ' + (kind === 'save' ? 'save (.sav)' : 'profile (profile.bin)') + ' on the Files tab first.' }), h('div', { class: 'row' }, h('button', { class: 'b', text: 'Choose file…', onclick: pick }))); }
+function render() {
+  renderNav(); var m = $('#main'); m.textContent = '';
+  try {
+    if (S.tab === 'files') m.appendChild(viewFiles());
+    else if (S.tab === 'profile') m.appendChild(S.kind === 'profile' ? viewProfile() : needFile('profile'));
+    else if (S.tab === 'save') m.appendChild(S.kind === 'save' ? viewSave() : needFile('save'));
+    else if (S.tab === 'guns') m.appendChild(viewGuns());
+    else if (S.tab === 'build') m.appendChild(viewBuild());
+    else m.appendChild(viewCalc());
+  } catch (e) { m.appendChild(h('div', { class: 'card bad', text: 'UI error: ' + e.message })); console.error(e); }
+  fileLine();
+}
+window.__BL2 = { BS: BS, setType: setType, pickDefaults: pickDefaults, buildSerial: buildSerial, loadSerial: loadSerialIntoBuilder, slotList: slotList, S: S, open: openBytes, render: render, describe: describe };
+render();
+})();
