@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BL2 Toolkit</string>
+    <string name="title_activity_main">BL2 Toolkit</string>
+    <string name="package_name">com.spawnhax.bl2toolkit</string>
+    <string name="custom_url_scheme">com.spawnhax.bl2toolkit</string>
+</resources>

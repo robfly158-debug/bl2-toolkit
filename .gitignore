@@ -1,6 +1,5 @@
 node_modules/
 dist/
-android/android/
 windows/web/
 web/capacitor.js
 web/cordova.js
@@ -8,3 +7,16 @@ web/cordova_plugins.js
 *.apk
 *.exe
 package-lock.json
+
+# Native Android project IS committed (android/android/) so the custom release
+# signingConfig/versionCode wiring in app/build.gradle persists across CI runs -
+# only its build outputs and machine-local files are ignored:
+android/android/app/build/
+android/android/build/
+android/android/capacitor-cordova-android-plugins/build/
+android/android/.gradle/
+android/android/local.properties
+android/android/app/src/main/assets/public/
+android/android/app/src/main/assets/capacitor.config.json
+android/android/app/src/main/assets/capacitor.plugins.json
+android/android/app/release.keystore.jks

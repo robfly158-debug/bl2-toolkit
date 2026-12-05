@@ -1,0 +1,78 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace "com.spawnhax.bl2toolkit"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.spawnhax.bl2toolkit"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        // versionCode must strictly increase for Android to accept an install as an
+        // *update* to the existing app rather than refusing it; versionName is just
+        // the human-readable label. Both can be overridden from the command line
+        // (CI passes -PversionCode=... -PversionName=...) so every build is a real,
+        // installable-over-the-last-one patch instead of a separate app.
+        versionCode (project.hasProperty('versionCode') ? (project.versionCode as Integer) : 1)
+        versionName (project.hasProperty('versionName') ? project.versionName : "1.0")
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // Release signing credentials come from the environment (CI decodes the keystore
+    // from a GitHub Actions secret at build time) - nothing secret is committed here.
+    // Locally, set these same env vars yourself before running ./gradlew assembleRelease,
+    // or just use `./gradlew assembleDebug` for a local test build.
+    def hasReleaseSigning = System.getenv('BL2_KEYSTORE_PATH') != null
+    if (hasReleaseSigning) {
+        signingConfigs {
+            release {
+                storeFile file(System.getenv('BL2_KEYSTORE_PATH'))
+                storePassword System.getenv('BL2_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('BL2_KEY_ALIAS')
+                keyPassword System.getenv('BL2_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // Signed with the project's stable release key (same key every build) so a
+            // newer APK installs as an in-place update over an older one instead of
+            // Android refusing it ("signatures don't match") and forcing an uninstall.
+            if (hasReleaseSigning) signingConfig signingConfigs.release
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

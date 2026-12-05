@@ -1,0 +1,114 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'web/**'
+      - 'windows/**'
+      - 'android/**'
+      - 'VERSION'
+      - '.github/workflows/release.yml'
+  workflow_dispatch: {}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Sync version
+        shell: bash
+        run: |
+          V=$(cat VERSION)
+          node -e "const fs=require('fs');const p=require('./windows/package.json');p.version=process.argv[1];fs.writeFileSync('./windows/package.json',JSON.stringify(p,null,2)+'\n');" "$V"
+      - name: Install
+        working-directory: windows
+        run: npm install
+      - name: Build portable exe
+        working-directory: windows
+        run: npm run build
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bl2-toolkit-windows
+          path: windows/dist/*.exe
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install JS deps
+        working-directory: android
+        run: npm install
+      - name: Sync web assets + plugins into the committed native project
+        working-directory: android
+        run: npx cap sync android
+      - name: Decode release keystore
+        working-directory: android/android/app
+        run: echo "${{ secrets.BL2_KEYSTORE_BASE64 }}" | base64 -d > release.keystore.jks
+      - name: Build signed release APK
+        working-directory: android/android
+        env:
+          BL2_KEYSTORE_PATH: release.keystore.jks
+          BL2_KEYSTORE_PASSWORD: ${{ secrets.BL2_KEYSTORE_PASSWORD }}
+          BL2_KEY_ALIAS: ${{ secrets.BL2_KEY_ALIAS }}
+          BL2_KEY_PASSWORD: ${{ secrets.BL2_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -PversionCode=${{ github.run_number }} -PversionName=$(cat ../../VERSION)
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bl2-toolkit-android
+          path: android/android/app/build/outputs/apk/release/*.apk
+
+  release:
+    needs: [ windows, android ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bl2-toolkit-windows
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: bl2-toolkit-android
+          path: dist
+      - name: Read version
+        id: ver
+        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Rename assets to a stable, no-version filename
+        run: |
+          cd dist
+          mv *.exe bl2-toolkit-windows.exe 2>/dev/null || true
+          mv *.apk bl2-toolkit-android.apk 2>/dev/null || true
+          ls -la
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}-${{ github.run_number }}
+          name: BL2 Toolkit v${{ steps.ver.outputs.version }} (build ${{ github.run_number }})
+          make_latest: true
+          files: |
+            dist/bl2-toolkit-windows.exe
+            dist/bl2-toolkit-android.apk
+          body: |
+            Automated build from commit ${{ github.sha }}.
+
+            - **Windows**: `bl2-toolkit-windows.exe` - portable, just run it.
+            - **Android**: `bl2-toolkit-android.apk` - signed with the project's own stable release key, so installing this over a previously-installed copy updates it in place (no uninstall needed, no data loss).
+
+            This is always the newest build - older releases stay available below but aren't "Latest" anymore.
