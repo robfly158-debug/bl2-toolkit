@@ -49,16 +49,29 @@ $('#picker').addEventListener('change', function (ev) {
 function b64(bytes) { var s = ''; for (var i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
 function saveBytes(name, bytes) {
   var br = window.AndroidBridge;
-  if (!br) { var a = h('a', { href: URL.createObjectURL(new Blob([bytes])), download: name }); document.body.appendChild(a); a.click(); a.remove(); return; }
-  window.__saveReady = function (ok) {
-    if (!ok) { toast('Save cancelled'); return; }
-    try {
-      var CH = 768 * 1024;
-      for (var i = 0; i < bytes.length; i += CH) { if (!br.chunk(b64(bytes.subarray(i, i + CH)))) { br.cancelSave(); toast('Write failed'); return; } }
-      br.endSave();
-    } catch (e) { br.cancelSave(); toast('Save failed: ' + e.message); }
-  };
-  br.beginSave(name, 'application/octet-stream');
+  if (br) {
+    window.__saveReady = function (ok) {
+      if (!ok) { toast('Save cancelled'); return; }
+      try {
+        var CH = 768 * 1024;
+        for (var i = 0; i < bytes.length; i += CH) { if (!br.chunk(b64(bytes.subarray(i, i + CH)))) { br.cancelSave(); toast('Write failed'); return; } }
+        br.endSave();
+      } catch (e) { br.cancelSave(); toast('Save failed: ' + e.message); }
+    };
+    br.beginSave(name, 'application/octet-stream');
+    return;
+  }
+  // Running inside the Capacitor-wrapped Android/Windows app: a plain <a download>
+  // click is silently swallowed by the WebView (no download manager hooked up),
+  // so write the file directly through the native Filesystem plugin instead.
+  var cap = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem;
+  if (cap) {
+    cap.writeFile({ path: name, data: b64(bytes), directory: 'DOCUMENTS', recursive: true })
+      .then(function (res) { toast('Saved to ' + (res && res.uri ? res.uri : 'Documents/' + name), 6000); })
+      .catch(function (e) { toast('Save failed: ' + e.message, 6000); });
+    return;
+  }
+  var a = h('a', { href: URL.createObjectURL(new Blob([bytes])), download: name }); document.body.appendChild(a); a.click(); a.remove();
 }
 function buildOutput() {
   if (S.kind === 'save') return B.wrapSave(B.pbSer(S.save.msg), S.platform);

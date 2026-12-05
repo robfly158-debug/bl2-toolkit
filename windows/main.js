@@ -9,7 +9,7 @@ function createWindow() {
     webPreferences: { nodeIntegration: false, contextIsolation: true }
   });
   win.setMenuBarVisibility(false);
-  win.loadFile(path.join(__dirname, '..', 'web', 'index.html'));
+  win.loadFile(path.join(__dirname, 'web', 'index.html'));
 }
 
 app.whenReady().then(() => {

@@ -1,6 +1,10 @@
 node_modules/
 dist/
 android/android/
+windows/web/
+web/capacitor.js
+web/cordova.js
+web/cordova_plugins.js
 *.apk
 *.exe
 package-lock.json
