@@ -204,11 +204,17 @@ function viewProfile() {
   c.appendChild(kc);
   var br = pEntry(143, 4);
   if (br) {
-    var vals = B.barDecode(br.value), card = h('div', { class: 'card' }, h('h2', { text: 'Badass Rank rewards' }), h('div', { class: 'mu', text: 'Redeemed tokens per stat. Bonus shown in-game = tokens^0.75 %.' }));
+    // Type the bonus % you want shown in-game; the underlying redeemed-token count
+    // (what the game actually stores) is reverse-computed from it: tokens = bonus^(1/0.75).
+    var vals = B.barDecode(br.value), card = h('div', { class: 'card' }, h('h2', { text: 'Badass Rank rewards' }), h('div', { class: 'mu', text: 'Enter the bonus % you want in-game — tokens are computed and stored for you.' }));
     BAR_STATS.forEach(function (nm, i) {
-      var inp = h('input', { type: 'number', value: vals[i], min: 0 }), bon = h('span', { class: 'mu', text: Math.pow(Math.max(0, vals[i]), 0.75).toFixed(1) + '%' });
-      inp.addEventListener('change', function () { vals[i] = Math.max(0, Math.round(Number(inp.value))); br.value = B.barEncode(vals); bon.textContent = Math.pow(vals[i], 0.75).toFixed(1) + '%'; dirty(); });
-      card.appendChild(h('div', { class: 'row' }, h('label', { text: nm }), inp, bon));
+      var bonusNow = Math.pow(Math.max(0, vals[i]), 0.75);
+      var inp = h('input', { type: 'number', value: Number(bonusNow.toFixed(2)), min: 0, step: 'any' }), tok = h('span', { class: 'mu', text: vals[i] + ' tokens' });
+      inp.addEventListener('change', function () {
+        var bonus = Math.max(0, Number(inp.value)), pts = Math.round(Math.pow(bonus, 1 / 0.75));
+        vals[i] = pts; br.value = B.barEncode(vals); tok.textContent = pts + ' tokens'; dirty();
+      });
+      card.appendChild(h('div', { class: 'row' }, h('label', { text: nm }), inp, h('span', { text: '%' }), tok));
     });
     c.appendChild(card);
   }
