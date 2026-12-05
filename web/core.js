@@ -284,7 +284,13 @@ Msg.prototype.setFloat = function (n, v) { var e = this.first(n); if (!e) { e = 
 var BLOCK = 0x40000;
 var PLATFORMS = {
   PC: { endian: 'le', comp: 'lzo' }, X360: { endian: 'be', comp: 'lzo' },
-  PS3: { endian: 'be', comp: 'zlib' }, PSVita: { endian: 'le', comp: 'zlib' }, Shield: { endian: 'le', comp: 'zlib' },
+  PS3: { endian: 'be', comp: 'zlib' },
+  // PS4 (PS4/PS5 Handsome Collection) confirmed empirically against a real save exported
+  // decrypted off a jailbroken PS4 via Apollo Save Tool: little-endian WSG header + zlib
+  // body, byte-identical to the PSVita codec below. Kept as its own key so the UI can show
+  // "PS4" directly instead of the old ambiguous "PS4 / PS3 / Vita" guess label.
+  PS4: { endian: 'le', comp: 'zlib' },
+  PSVita: { endian: 'le', comp: 'zlib' }, Shield: { endian: 'le', comp: 'zlib' },
   Switch: { endian: 'le', comp: 'none' }
 };
 function rd32(b, p, end) { return end === 'be' ? u32be(b, p) : u32le(b, p); }
@@ -342,7 +348,7 @@ function wrapSave(raw, platform) {
 }
 
 function detectPlatform(file) {
-  var order = ['PC', 'X360', 'PS3', 'PSVita', 'Switch'], err = [];
+  var order = ['PC', 'X360', 'PS3', 'PS4', 'PSVita', 'Switch'], err = [];
   for (var i = 0; i < order.length; i++) {
     try { var raw = unwrapSave(file, order[i]); return { platform: order[i], raw: raw }; } catch (e) { err.push(order[i] + ': ' + e.message); }
   }

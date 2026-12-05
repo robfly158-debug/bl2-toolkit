@@ -13,7 +13,8 @@ function h(tag, attrs) {
   for (var i = 2; i < arguments.length; i++) { var c = arguments[i]; if (c == null || c === false) continue; e.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(c) : c); }
   return e;
 }
-function plat(p) { return p === 'PSVita' ? 'PS4 / PS3 / Vita' : p; }
+function plat(p) { return p === 'PSVita' ? 'PS4 / PS3 / Vita (legacy label)' : p; }
+var PLATFORM_CHOICES = ['PC', 'PS4', 'PS3', 'X360', 'Switch'];
 var S = { tab: 'files', file: null, name: '', kind: null, platform: 'PC', save: null, prof: null, dirty: false, original: null };
 var CLASS_NAMES = { 'GD_Assassin.Character.CharClass_Assassin': 'Zer0', 'GD_Lilac_PlayerClass.Character.CharClass_LilacPlayerClass': 'Krieg', 'GD_Mercenary.Character.CharClass_Mercenary': 'Salvador', 'GD_Siren.Character.CharClass_Siren': 'Maya', 'GD_Soldier.Character.CharClass_Soldier': 'Axton', 'GD_Tulip_Mechromancer.Character.CharClass_Mechromancer': 'Gaige' };
 
@@ -167,11 +168,25 @@ function viewFiles() {
       h('button', { class: 'b', text: 'Choose file…', onclick: pick }))));
   if (S.kind) {
     var card = h('div', { class: 'card' }, h('h2', { text: 'Current file' }),
-      h('div', { text: S.name }), h('div', { class: 'mu', text: S.kind === 'save' ? 'Save · platform ' + plat(S.platform) : 'Profile · ' + S.prof.entries.length + ' settings' + (S.prof.shaOk ? '' : ' · SHA1 mismatch') }),
-      h('div', { class: 'row' },
-        h('button', { class: 'b', text: 'Save edited file', onclick: doSave }),
-        h('button', { class: 'b s', text: 'Save untouched backup', onclick: function () { saveBytes(S.name + '.bak', S.original); } })),
-      h('div', { class: 'mu', text: 'Saving opens the system "Save to" screen, so you can send the result straight to Drive/OneDrive or back into the game folder.' }));
+      h('div', { text: S.name }), h('div', { class: 'mu', text: S.kind === 'save' ? 'Save · platform ' + plat(S.platform) : 'Profile · ' + S.prof.entries.length + ' settings' + (S.prof.shaOk ? '' : ' · SHA1 mismatch') }));
+    if (S.kind === 'save') {
+      var sel = h('select', {
+        onchange: function (ev) { S.platform = ev.target.value; dirty(); fileLine(); render(); }
+      });
+      PLATFORM_CHOICES.forEach(function (pcode) {
+        var isCurrent = pcode === S.platform || (pcode === 'PS4' && S.platform === 'PSVita');
+        var optAttrs = { value: pcode, text: pcode === 'PS4' ? 'PS4 (incl. PS5 / Vita)' : pcode };
+        if (isCurrent) optAttrs.selected = 'selected';
+        sel.appendChild(h('option', optAttrs));
+      });
+      if (!PLATFORM_CHOICES.includes(S.platform) && S.platform !== 'PSVita') sel.appendChild(h('option', { value: S.platform, text: S.platform + ' (detected)', selected: 'selected' }));
+      card.appendChild(h('div', { class: 'row' }, h('div', { class: 'mu', text: 'Save for platform:' }), sel));
+      card.appendChild(h('div', { class: 'mu', text: 'PS4 saves are decrypted/re-encrypted by Apollo Save Tool (on-console, via GoldHEN) or Save Wizard — this editor only reads/writes the inner .sav; use one of those to pull it off / put it back on the console.' }));
+    }
+    card.appendChild(h('div', { class: 'row' },
+      h('button', { class: 'b', text: 'Save edited file', onclick: doSave }),
+      h('button', { class: 'b s', text: 'Save untouched backup', onclick: function () { saveBytes(S.name + '.bak', S.original); } })));
+    card.appendChild(h('div', { class: 'mu', text: 'Saving opens the system "Save to" screen, so you can send the result straight to Drive/OneDrive or back into the game folder.' }));
     c.appendChild(card);
   }
   c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'About this app' }),
