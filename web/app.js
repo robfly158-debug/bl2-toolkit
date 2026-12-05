@@ -230,6 +230,26 @@ function viewProfile() {
 /* ---------- Save tab ---------- */
 var SAVE_FIELDS = { class: 1, level: 2, xp: 3, skill: 4, cur: 6, play: 7, items: 53, weapons: 54, bank: 41, ammo: 11, slots: 13, maxbank: 56, lastpt: 49 };
 function itemsOf(field) { return S.save.msg.all(field); }
+// Overpower (OP) level is stored as a fake "item" entry in field 53: field 1 is a
+// fixed zeroed placeholder serial, field 2 holds -((level << 8) | 4) so it can be
+// told apart from a real item's quantity (always >= 0). Max in-game OP level is 10.
+function isOpEntry(sub) { if (!sub.first(2)) return false; var raw = sub.int(2); return raw < 0 && ((-raw) & 0xFF) === 4; }
+function findOpEntry(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { var sub = M.sub(es[i]); if (isOpEntry(sub)) return sub; }
+  return null;
+}
+function getOpLevel(M) { var sub = findOpEntry(M); if (!sub) return 0; return (-sub.int(2)) >> 8; }
+function setOpLevel(M, lvl) {
+  lvl = Math.max(0, Math.min(10, Math.round(lvl)));
+  var encoded = -(((lvl << 8) | 4));
+  var sub = findOpEntry(M);
+  if (sub) { sub.setInt(2, encoded); return; }
+  var nm = new B.Msg(), tmpl = new Uint8Array(40);
+  [7, 0, 0, 0, 0, 57, 42, 255].forEach(function (b, i) { tmpl[i] = b; });
+  nm.setBytes(1, tmpl); nm.setInt(2, encoded); nm.setInt(3, 0); nm.setInt(4, 0);
+  M.addSub(53, nm);
+}
 function viewSave() {
   var c = h('div'), M = S.save.msg;
   var cls = M.str(1), lvl = M.int(2), xp = M.int(3);
@@ -240,6 +260,7 @@ function viewSave() {
   cc.appendChild(numRow('Unspent skill points', M.int(4), function (v) { M.setInt(4, Math.max(0, Math.round(v))); dirty(); }));
   cc.appendChild(numRow('Playthroughs completed', M.int(7), function (v) { M.setInt(7, Math.max(0, Math.round(v))); dirty(); }));
   cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM)', M.int(49, 1), function (v) { M.setInt(49, Math.max(1, Math.min(3, Math.round(v)))); dirty(); }));
+  cc.appendChild(numRow('Overpower level (0–10)', getOpLevel(M), function (v) { setOpLevel(M, v); dirty(); render(); toast('OP level set to ' + Math.max(0, Math.min(10, Math.round(v)))); }, { min: 0, max: 10 }));
   c.appendChild(cc);
   var cu = h('div', { class: 'card' }, h('h2', { text: 'Currency' }));
   [['Credits', 0], ['Eridium', 1], ['Seraph Crystals', 2], ['Torgue Tokens', 4]].forEach(function (p) {
@@ -282,7 +303,8 @@ function viewSave() {
     h('button', { class: 'b s sm', text: 'Apply', onclick: bulkLevel }));
   inv.appendChild(bulk);
   groups.forEach(function (g) {
-    var list = M.all(g[1]); inv.appendChild(h('div', { class: 'mu', style: 'margin-top:10px', text: g[0] + ' (' + list.length + ')' }));
+    var list = M.all(g[1]); if (g[1] === 53) list = list.filter(function (e) { return !isOpEntry(M.sub(e)); });
+    inv.appendChild(h('div', { class: 'mu', style: 'margin-top:10px', text: g[0] + ' (' + list.length + ')' }));
     list.forEach(function (e) { inv.appendChild(itemRow(M, g[1], e)); });
   });
   c.appendChild(inv);
@@ -324,7 +346,8 @@ function dupItem(M, field, e, d) {
 function bulkLevel() {
   var lv = Math.max(1, Math.min(127, Math.round(Number($('#bulkLvl').value)))), M = S.save.msg, n = 0, bad = 0;
   [54, 53].forEach(function (f) { M.all(f).forEach(function (e) {
-    var sub = M.sub(e), ser = sub.bytes(1); if (!ser) return; var d = describe(ser);
+    var sub = M.sub(e); if (f === 53 && isOpEntry(sub)) return;
+    var ser = sub.bytes(1); if (!ser) return; var d = describe(ser);
     if (!d.ok || d.weapon === undefined) { bad++; return; }
     try { var o = JSON.parse(JSON.stringify(d.o)); o.level = lv; sub.setBytes(1, B.encodeSerial(o, ALM)); n++; } catch (er) { bad++; }
   }); });
