@@ -329,6 +329,7 @@ function viewSave() {
     list.forEach(function (e) { inv.appendChild(itemRow(M, g[1], e)); });
   });
   c.appendChild(inv);
+  c.appendChild(advancedRawPanel(M));
   c.appendChild(h('div', { class: 'card' }, h('button', { class: 'b', text: 'Save edited save file', onclick: doSave }),
     h('div', { class: 'mu', text: 'Output is verified by re-reading it before it is written.' })));
   return c;
@@ -634,3 +635,119 @@ function render() {
 window.__BL2 = { BS: BS, setType: setType, pickDefaults: pickDefaults, buildSerial: buildSerial, loadSerial: loadSerialIntoBuilder, slotList: slotList, S: S, open: openBytes, render: render, describe: describe };
 render();
 })();
+
+
+/* ---------- Advanced: raw save-field browser/editor ----------
+ * Every named field above (level, xp, currency, ammo, items...) is a thin,
+ * hand-verified view over specific protobuf field numbers in the save
+ * message. Lots of real in-game state (challenges, missions, fast-travel
+ * unlocks, echo logs, vehicle customization, and anything future patches
+ * add) lives in fields nobody has named here yet. Rather than guess at
+ * those field numbers and risk writing a wrong value into a save, this
+ * gives direct, reliable access to literally every field the protobuf
+ * parser already decoded correctly — view it, edit it, add new ones,
+ * recurse into sub-messages. No community BL2 tool exposes this. */
+var SAVE_FIELD_NAMES = {
+  1: 'class', 2: 'level', 3: 'xp', 4: 'unspent skill points', 6: 'currency (packed)',
+  7: 'playthroughs completed', 11: 'ammo pool', 13: 'backpack slot info', 41: 'bank item',
+  49: 'current playthrough', 53: 'item', 54: 'weapon', 56: 'bank slots'
+};
+function hexToBytes(s) {
+  s = String(s).replace(/[^0-9a-fA-F]/g, ''); if (s.length % 2) s = '0' + s;
+  var b = new Uint8Array(s.length / 2); for (var i = 0; i < b.length; i++) b[i] = parseInt(s.substr(i * 2, 2), 16);
+  return b;
+}
+function wtLabel(wt) { return wt === 0 ? 'varint' : wt === 1 ? 'fixed64' : wt === 2 ? 'bytes / message' : wt === 5 ? 'fixed32' : ('wire-type ' + wt); }
+function tryUtf8(data) { try { var s = new TextDecoder('utf-8', { fatal: true }).decode(data); if (s.length && /^[\x09\x0a\x0d\x20-\x7e]*$/.test(s)) return s; } catch (e) { } return null; }
+function refreshRaw(e) { e.raw = B.encEntry(e); }
+function rawValueCell(e, onchange) {
+  if (e.wt === 0) {
+    var wrap = h('div');
+    var inp = h('input', { type: 'number', step: '1', value: Number(BigInt.asIntN(64, e.v)), style: 'width:140px;padding:5px' });
+    inp.addEventListener('change', function () {
+      try { e.v = BigInt.asUintN(64, BigInt(Math.trunc(Number(inp.value)))); refreshRaw(e); onchange(); }
+      catch (er) { toast('Bad number: ' + er.message); }
+    });
+    wrap.appendChild(inp);
+    wrap.appendChild(h('div', { class: 'mu', style: 'font-size:11px', text: 'exact: ' + BigInt.asIntN(64, e.v).toString() }));
+    return wrap;
+  }
+  if (e.wt === 1 || e.wt === 5) {
+    var hx = h('input', { value: B.hex(e.data), style: 'width:' + (e.data.length * 2 * 9 + 20) + 'px;max-width:220px;padding:5px;font-family:monospace' });
+    hx.addEventListener('change', function () {
+      try { var nb = hexToBytes(hx.value); if (nb.length !== e.data.length) throw new Error('must be exactly ' + (e.data.length * 2) + ' hex chars'); e.data = nb; refreshRaw(e); onchange(); }
+      catch (er) { toast('Bad hex: ' + er.message); hx.value = B.hex(e.data); }
+    });
+    return hx;
+  }
+  // wt 2: string, bytes, or (lazily) sub-message — edit as text if it decodes cleanly as printable UTF-8, else hex
+  var asText = tryUtf8(e.data);
+  var ta = h('textarea', { rows: 1, style: 'width:280px;font-family:monospace;font-size:12px', value: asText !== null ? asText : B.hex(e.data) });
+  var mode = h('div', { class: 'mu', style: 'font-size:11px', text: (asText !== null ? 'text' : 'hex') + ' · ' + e.data.length + ' bytes' });
+  ta.addEventListener('change', function () {
+    try {
+      e.data = (asText !== null && !/^[0-9a-fA-F\s]+$/.test(ta.value)) ? new TextEncoder().encode(ta.value) : hexToBytes(ta.value) ;
+      delete e.sub; refreshRaw(e); onchange();
+    } catch (er) { toast('Bad value: ' + er.message); }
+  });
+  return h('div', null, ta, mode);
+}
+function rawTable(M, depth) {
+  depth = depth || 0;
+  var t = h('table');
+  t.appendChild(h('tr', null, h('th', { text: '#' }), h('th', { text: 'name' }), h('th', { text: 'type' }), h('th', { text: 'value' }), h('th', { text: '' })));
+  M.entries.slice().forEach(function (e) {
+    var nm = SAVE_FIELD_NAMES[e.n] || '';
+    var td5 = h('td');
+    var tr = h('tr', null, h('td', { text: String(e.n) }), h('td', { class: 'mu', text: nm || '—' }), h('td', { class: 'mu', text: wtLabel(e.wt) }),
+      h('td', null, rawValueCell(e, dirty)), td5);
+    if (e.wt === 2) {
+      var expBtn = h('button', { class: 'b s sm', text: '▸ as message' });
+      expBtn.addEventListener('click', function () {
+        try {
+          var sub = M.sub(e);
+          var panel = h('div', { class: 'card', style: 'margin:6px 0 10px 18px;border-left:3px solid #456', text: '' });
+          panel.appendChild(h('div', { class: 'mu', text: 'Sub-message of field ' + e.n + (nm ? ' (' + nm + ')' : '') + ' — ' + sub.entries.length + ' field(s)' }));
+          panel.appendChild(rawTable(sub, depth + 1));
+          panel.appendChild(h('button', { class: 'b s sm', text: 'Hide', onclick: function () { panel.remove(); } }));
+          tr.insertAdjacentElement ? tr.parentNode.insertBefore(panel, tr.nextSibling) : t.appendChild(panel);
+        } catch (er) { toast('Not a valid sub-message: ' + er.message); }
+      });
+      td5.appendChild(expBtn);
+    }
+    td5.appendChild(h('button', { class: 'b d sm', text: '✕', onclick: function () { if (confirm('Delete field ' + e.n + (nm ? ' (' + nm + ')' : '') + '? This cannot be undone except by re-opening the original file.')) { M.remove(e); dirty(); render(); } } }));
+    t.appendChild(tr);
+  });
+  return t;
+}
+function addFieldForm(M, after) {
+  var num = h('input', { type: 'number', min: 0, placeholder: 'field #', style: 'width:90px' });
+  var wtSel = h('select', null, h('option', { value: '0', text: 'varint (int)' }), h('option', { value: '2', text: 'bytes / text' }), h('option', { value: '5', text: 'fixed32' }), h('option', { value: '1', text: 'fixed64' }));
+  var val = h('input', { placeholder: 'value (number, text, or hex)', style: 'width:220px' });
+  var btn = h('button', {
+    class: 'b s sm', text: 'Add field', onclick: function () {
+      try {
+        var n = Math.round(Number(num.value)), wt = Number(wtSel.value); if (!(n >= 0)) throw new Error('field # required');
+        var e = { n: n, wt: wt };
+        if (wt === 0) e.v = BigInt.asUintN(64, BigInt(Math.trunc(Number(val.value) || 0)));
+        else if (wt === 5) e.data = /^[0-9a-fA-F\s]+$/.test(val.value.trim()) && val.value.replace(/\s/g, '').length === 8 ? hexToBytes(val.value) : (function () { var d = new Uint8Array(4); new DataView(d.buffer).setFloat32(0, Number(val.value) || 0, true); return d; })();
+        else if (wt === 1) e.data = /^[0-9a-fA-F\s]+$/.test(val.value.trim()) && val.value.replace(/\s/g, '').length === 16 ? hexToBytes(val.value) : (function () { var d = new Uint8Array(8); new DataView(d.buffer).setFloat64(0, Number(val.value) || 0, true); return d; })();
+        else e.data = /^[0-9a-fA-F\s]{2,}$/.test(val.value.trim()) && val.value.replace(/\s/g, '').length % 2 === 0 ? hexToBytes(val.value) : new TextEncoder().encode(val.value);
+        refreshRaw(e); M.entries.push(e); dirty(); render();
+      } catch (er) { toast('Could not add field: ' + er.message); }
+    }
+  });
+  return h('div', { class: 'row' }, h('label', { text: 'Add raw field' }), num, wtSel, val, btn);
+}
+function advancedRawPanel(M) {
+  var open = false;
+  var body = h('div');
+  var btn = h('button', {
+    class: 'b s', text: 'Show advanced: all raw save fields', onclick: function () {
+      open = !open; body.textContent = '';
+      btn.textContent = open ? 'Hide advanced fields' : 'Show advanced: all raw save fields';
+      if (open) { body.appendChild(h('div', { class: 'mu', text: 'Every field the parser found, by number. Expand "bytes / message" fields to dig into challenges, missions, fast-travel unlocks, and anything else not named above.' })); body.appendChild(rawTable(M, 0)); body.appendChild(addFieldForm(M)); }
+    }
+  });
+  return h('div', { class: 'card' }, h('h2', { text: 'Advanced' }), btn, body);
+}

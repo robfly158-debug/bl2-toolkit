@@ -27,6 +27,18 @@ cd android && ./gradlew assembleDebug         # outputs app/build/outputs/apk/de
 
 Or just push to `main` — the included GitHub Actions workflows build both automatically and attach the artifacts to the run.
 
+## Advanced: raw save-field browser
+
+The Save tab's named fields (level, XP, currency, ammo, items...) are a
+thin, verified view over specific protobuf field numbers. Real in-game
+state nobody's modeled yet — challenges, missions, fast-travel unlocks,
+echo logs, vehicle customization — lives in fields with no friendly name.
+Rather than guess at those (and risk a bad write), the Save tab has a
+"Show advanced: all raw save fields" panel that lists every field the
+parser decoded, lets you edit it directly (varint / hex / text), expand
+`bytes` fields into their own sub-message recursively, and add brand-new
+fields by number. No community BL2 save tool exposes this.
+
 ## Headless save/profile editing
 
 ```bash

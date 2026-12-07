@@ -524,7 +524,7 @@ function encodeSerial(o, ALM) {
 
 root.BL2 = {
   concat: concat, hex: hex, eq: eq, crc32: crc32, sha1: sha1, lzoCompress: lzoCompress, lzoDecompress: lzoDecompress,
-  huffEncode: huffEncode, huffDecode: huffDecode, pbParse: pbParse, pbSer: pbSer, Msg: Msg,
+  huffEncode: huffEncode, huffDecode: huffDecode, pbParse: pbParse, pbSer: pbSer, encEntry: encEntry, Msg: Msg,
   unwrapSave: unwrapSave, wrapSave: wrapSave, detectPlatform: detectPlatform, PLATFORMS: PLATFORMS,
   parseProfile: parseProfile, serializeProfile: serializeProfile, wrapProfile: wrapProfile, PTYPES: PTYPES,
   barDecode: barDecode, barEncode: barEncode, decodeSerial: decodeSerial, encodeSerial: encodeSerial
