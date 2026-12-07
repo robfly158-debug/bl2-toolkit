@@ -282,6 +282,11 @@ function viewSave() {
   cc.appendChild(numRow('Playthroughs completed', M.int(7), function (v) { M.setInt(7, Math.max(0, Math.round(v))); dirty(); }));
   cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM)', M.int(49, 1), function (v) { M.setInt(49, Math.max(1, Math.min(3, Math.round(v)))); dirty(); }));
   cc.appendChild(numRow('Overpower level (0–10)', getOpLevel(M), function (v) { setOpLevel(M, v); dirty(); render(); toast('OP level set to ' + Math.max(0, Math.min(10, Math.round(v)))); }, { min: 0, max: 10 }));
+  cc.appendChild(h('div', { class: 'mu', style: 'margin:2px 0 6px', text: 'Scaling sets every gun/item to character level + OP level (e.g. level 1 + OP 10 → items at level 11), matching how OP levels work in-game. Requires UVHM to already be unlocked for the game to honor it.' }));
+  cc.appendChild(h('button', { class: 'b s sm', text: 'Scale all guns/items to OP level', onclick: function () {
+    var op = getOpLevel(M), target = Math.max(1, Math.min(127, M.int(2) + op));
+    bulkLevel(target); toast('Set all items/weapons to level ' + target + ' (character ' + M.int(2) + ' + OP ' + op + ')');
+  } }));
   c.appendChild(cc);
   var cu = h('div', { class: 'card' }, h('h2', { text: 'Currency' }));
   [['Credits', 0], ['Eridium', 1], ['Seraph Crystals', 2], ['Torgue Tokens', 4]].forEach(function (p) {
@@ -292,19 +297,51 @@ function viewSave() {
   var slot = M.first(13) ? M.sub(M.first(13)) : null;
   if (slot) cap.appendChild(numRow('Backpack slots', slot.int(1), function (v) { slot.setInt(1, Math.max(1, Math.min(255, Math.round(v)))); dirty(); }));
   if (M.first(56)) cap.appendChild(numRow('Bank slots', M.int(56), function (v) { M.setInt(56, Math.max(0, Math.min(255, Math.round(v)))); dirty(); }));
-  if (cap.querySelector('.row')) c.appendChild(cap);
+  cap.appendChild(h('button', { class: 'b s sm', text: 'Max out storage (39 backpack / 24 bank)', onclick: function () {
+    if (slot) slot.setInt(1, 39);
+    M.setInt(56, 24);
+    var bm = M.packedInts(36); while (bm.length < 9) bm.push(0);
+    bm[7] = 9; bm[8] = 9; M.setPackedInts(36, bm);
+    dirty(); render(); toast('Backpack/bank maxed (39 / 24, matching SDU formula)');
+  } }));
+  if (cap.querySelector('.row') || cap.querySelector('button')) c.appendChild(cap);
   // ammo
   var ammo = M.all(11);
   if (ammo.length) {
-    var ac = h('div', { class: 'card' }, h('h2', { text: 'Ammo & upgrades (SDUs)' }), h('div', { class: 'mu', text: 'Amount is current ammo; level is the SDU upgrade level.' }));
+    var ac = h('div', { class: 'card' }, h('h2', { text: 'Ammo & upgrades (SDUs)' }), h('div', { class: 'mu', text: 'Amount is current ammo; the second number is this pool\'s own max-capacity level, stored directly in the save (independent bookkeeping from the Black Market SDU purchase counts below).' }));
+    ac.appendChild(h('button', { class: 'b s sm', text: 'Max all ammo pools', onclick: function () {
+      ammo.forEach(function (e) { var r = M.sub(e); r.setFloat(3, 1100000000); r.setInt(4, 50); });
+      dirty(); render(); toast('All ammo pools set to ~1.1e9 (typical "infinite ammo" range)');
+    } }));
     ammo.forEach(function (e) {
       var r = M.sub(e), nm = tail(r.str(1)).replace(/^Ammo_|^Res_/, '').replace(/_/g, ' ');
       var ai = h('input', { type: 'number', value: Math.round(r.float(3)) }), ui = h('input', { type: 'number', value: r.int(4), style: 'width:60px' });
       ai.addEventListener('change', function () { r.setFloat(3, Math.max(0, Number(ai.value))); dirty(); });
       ui.addEventListener('change', function () { r.setInt(4, Math.max(0, Math.round(Number(ui.value)))); dirty(); });
-      ac.appendChild(h('div', { class: 'row' }, h('label', { text: nm }), ai, ui));
+      var maxBtn = h('button', { class: 'b s sm', text: 'Max', onclick: function () { ai.value = 1100000000; ui.value = 50; r.setFloat(3, 1100000000); r.setInt(4, 50); dirty(); toast(nm + ' maxed'); } });
+      ac.appendChild(h('div', { class: 'row' }, h('label', { text: nm }), ai, h('span', { class: 'mu', text: 'lvl' }), ui, maxBtn));
     });
     c.appendChild(ac);
+  }
+  // black market SDUs
+  if (M.first(36)) {
+    var bmKeys = ['rifle', 'pistol', 'launcher', 'shotgun', 'smg', 'sniper', 'grenade', 'backpack', 'bank'];
+    var bmc = h('div', { class: 'card' }, h('h2', { text: 'Black Market SDUs' }),
+      h('div', { class: 'mu', text: 'These are the vending-machine purchase counts (vanilla cap is 6 per weapon type in-game). Setting them higher than the game normally allows is a known way to push max ammo far beyond normal — no artificial limit is enforced here.' }));
+    var bmVals = M.packedInts(36); while (bmVals.length < 9) bmVals.push(0);
+    var bmInputs = [];
+    bmKeys.forEach(function (k, i) {
+      var inp = h('input', { type: 'number', value: bmVals[i] || 0 });
+      inp.addEventListener('change', function () { var v = M.packedInts(36); while (v.length < 9) v.push(0); v[i] = Math.round(Number(inp.value)); M.setPackedInts(36, v); dirty(); });
+      bmInputs.push(inp);
+      bmc.appendChild(h('div', { class: 'row' }, h('label', { text: k }), inp));
+    });
+    bmc.appendChild(h('button', { class: 'b s sm', text: 'Force near-infinite ammo (max weapon SDUs)', onclick: function () {
+      var v = M.packedInts(36); while (v.length < 9) v.push(0);
+      for (var i = 0; i < 7; i++) { v[i] = 99; bmInputs[i].value = 99; }
+      M.setPackedInts(36, v); dirty(); render(); toast('Weapon SDUs set to 99 (beyond vanilla cap of 6)');
+    } }));
+    c.appendChild(bmc);
   }
   var ac2 = h('div', { class: 'card' }, h('h2', { text: 'Add items by code' }), h('div', { class: 'mu', text: 'Paste BL2(…) codes, one per line (Loot Lemon, Gibbed and most community sites use this format).' }));
   var ta = h('textarea', { rows: 3, style: 'width:100%;margin:8px 0', placeholder: 'BL2(BAMAAAAA…)' });
@@ -348,7 +385,7 @@ function itemRow(M, field, e) {
     var li = h('input', { type: 'number', min: 1, max: 127, value: d.level });
     li.addEventListener('change', function () { setItemLevel(sub, d, Math.max(1, Math.min(127, Math.round(Number(li.value)))), e); });
     var r = h('div', { class: 'r' }, h('span', { class: 'mu', text: 'Lvl' }), li);
-    if (field === 53 && sub.first(2)) { var q = h('input', { type: 'number', min: 1, value: sub.int(2, 1) }); q.addEventListener('change', function () { sub.setInt(2, Math.max(1, Math.round(Number(q.value)))); dirty(); }); r.appendChild(h('span', { class: 'mu', text: 'Qty' })); r.appendChild(q); }
+    if (field === 53 && sub.first(2)) { var q = h('input', { type: 'number', value: sub.int(2, 0), title: 'Raw field 2 — not a real item quantity (BL2 items are not stackable). Only meaningful on the special OP-Level marker entry.' }); q.addEventListener('change', function () { sub.setInt(2, Math.round(Number(q.value))); dirty(); }); r.appendChild(h('span', { class: 'mu', text: 'Field2 (raw)' })); r.appendChild(q); }
     r.appendChild(h('button', { class: 'b s sm', text: 'Copy code', onclick: function () { try { copyText(codeOf(sub.bytes(1))); } catch (er) { toast('No code: ' + er.message); } } }));
     r.appendChild(h('button', { class: 'b s sm', text: 'Duplicate', onclick: function () { dupItem(M, field, e, d); } }));
     r.appendChild(h('button', { class: 'b d sm', text: 'Delete', onclick: function () { if (confirm('Delete ' + d.name + '?')) { M.remove(e); dirty(); render(); } } }));
@@ -368,8 +405,8 @@ function dupItem(M, field, e, d) {
     M.addSub(field, nm); dirty(); render(); toast('Duplicated ' + d.name);
   } catch (er) { toast('Could not duplicate: ' + er.message, 5000); }
 }
-function bulkLevel() {
-  var lv = Math.max(1, Math.min(127, Math.round(Number($('#bulkLvl').value)))), M = S.save.msg, n = 0, bad = 0;
+function bulkLevel(explicitLevel) {
+  var lv = Math.max(1, Math.min(127, Math.round(explicitLevel !== undefined ? explicitLevel : Number($('#bulkLvl').value)))), M = S.save.msg, n = 0, bad = 0;
   [54, 53].forEach(function (f) { M.all(f).forEach(function (e) {
     var sub = M.sub(e); if (f === 53 && isOpEntry(sub)) return;
     var ser = sub.bytes(1); if (!ser) return; var d = describe(ser);
@@ -701,6 +738,13 @@ function scalarOf(e) {
   if (e.wt === 5) return new DataView(e.data.buffer, e.data.byteOffset, 4).getUint32(0, true);
   var s = ''; for (var i = 0; i < e.data.length; i++) s += String.fromCharCode(e.data[i]); return s;
 }
+function isOverflowIntString(v) {
+  // Mirrors scalarOf's own overflow threshold exactly, so a digit-only string is only
+  // treated as a stringified wt0/wt1 integer (not a genuine wt2 text field, e.g.
+  // save_timestamp, which can also be all-digits but stays well under this bound).
+  if (typeof v !== 'string' || !/^[0-9]+$/.test(v)) return false;
+  try { return BigInt(v) > 9007199254740991n; } catch (e) { return false; }
+}
 function unpackVarints(data) { var out = [], p = 0; while (p < data.length) { var r = B.readVar(data, p); out.push(Number(r[0])); p = r[1]; } return out; }
 function isPlatformBE() { return (B.PLATFORMS[S.platform] || {}).endian === 'be'; }
 function decodeChallengeStats(data) {
@@ -797,14 +841,15 @@ function buildFieldsDictFromJson(obj, inv) {
     var mapping = inv[k]; if (mapping === undefined) throw new Error('Unknown key "' + k + '" in JSON');
     var value = obj[k];
     if (typeof mapping === 'number') {
-      var wt0 = (typeof value === 'string') ? 2 : 0;
-      result[mapping] = [[wt0, wt0 === 2 ? strToBytes(value) : BigInt(Math.trunc(value))]];
+      var isNumStr0 = isOverflowIntString(value);
+      var wt0 = (typeof value === 'string' && !isNumStr0) ? 2 : 0;
+      result[mapping] = [[wt0, wt0 === 2 ? strToBytes(value) : BigInt(isNumStr0 ? value : Math.trunc(value))]];
       return;
     }
     var key = mapping[0], repeated = mapping[1], child = mapping[2];
     if (child === null || child === undefined) {
       var list0 = repeated ? value : [value];
-      result[key] = list0.map(function (v) { var wt = (typeof v === 'string') ? 2 : 0; return [wt, wt === 2 ? strToBytes(v) : BigInt(Math.trunc(v))]; });
+      result[key] = list0.map(function (v) { var isNumStr = isOverflowIntString(v); var wt = (typeof v === 'string' && !isNumStr) ? 2 : 0; return [wt, wt === 2 ? strToBytes(v) : BigInt(isNumStr ? v : Math.trunc(v))]; });
     } else if (child === 'packed0') {
       var o = []; value.forEach(function (v) { B.writeVar(BigInt(Math.trunc(v)), o); });
       result[key] = [[2, Uint8Array.from(o)]];

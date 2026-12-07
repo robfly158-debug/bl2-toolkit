@@ -59,6 +59,33 @@ The Save tab now also has:
   require pulling in their `item_header_sizes`/`item_sizes` bit-layout
   tables) — edit individual items on the Guns tab instead.
 
+## Infinite-ammo / Overpower / max-capacity quick edits
+
+- **Overpower level selector + gun scaling** — the OP level (0–10) field sets
+  the save's actual "unlocked OP level" marker (verified against
+  apocalyptech's `_set_overpowered_level`: a sentinel all-zero item entry in
+  field 53 whose field 2 encodes `-(4 | (op << 8))`). A separate "Scale all
+  guns/items to OP level" button sets every item/weapon's level to character
+  level + OP level (e.g. level 1 + OP 10 → items at level 11), matching
+  apocalyptech's `_set_item_level`. UVHM must already be unlocked in-game for
+  OP levels to take effect — this tool doesn't touch the separate "unlocks"
+  bitmask, since its bit layout isn't verified here.
+- **Ammo pools** — each pool has its current amount and its own stored
+  max-capacity level (independent bookkeeping from the Black Market SDU
+  purchase counts). "Max" buttons set amount to ~1.1e9, in the range real
+  heavily-modded "infinite ammo" saves use.
+- **Black Market SDUs** (field 36, fully verified packed-varint structure) —
+  editable with no artificial cap. Vanilla in-game cap is 6 per weapon type;
+  setting higher is a known way to push max ammo far beyond normal. A
+  "Max out storage" button sets backpack/bank to their maximum (39/24) using
+  the verified SDU-to-size formula from apocalyptech's `_set_backpack`/
+  `_set_bank`.
+- **Item "Field2 (raw)"** — field 53's sub-field 2 was previously mislabeled
+  "Qty". It is not a real item quantity (BL2 items aren't stackable); its
+  only confirmed purpose is the OP-level marker described above. It's now
+  labeled honestly and left as a raw, unclamped editable number for advanced
+  use rather than offered as a fake "infinite stack" feature.
+
 ## Headless save/profile editing
 
 ```bash
