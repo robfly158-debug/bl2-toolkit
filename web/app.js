@@ -647,11 +647,43 @@ render();
  * gives direct, reliable access to literally every field the protobuf
  * parser already decoded correctly — view it, edit it, add new ones,
  * recurse into sub-messages. No community BL2 tool exposes this. */
-var SAVE_FIELD_NAMES = {
-  1: 'class', 2: 'level', 3: 'xp', 4: 'unspent skill points', 6: 'currency (packed)',
-  7: 'playthroughs completed', 11: 'ammo pool', 13: 'backpack slot info', 41: 'bank item',
-  49: 'current playthrough', 53: 'item', 54: 'weapon', 56: 'bank slots'
+// Field map cross-checked against apocalyptech/borderlands2's create_save_structure()
+// (github.com/apocalyptech/borderlands2, borderlands/bl2.py) -- an independent, long-
+// maintained reference tool. Every field number below that this toolkit didn't already
+// have verified (level/xp/currency/items/etc. were already confirmed and match exactly)
+// came from that source, not a guess: missions, fast travel, challenges, appearance,
+// game stages, areas, lockouts, unlocks. Status/value *meanings* inside some of these
+// (e.g. the numeric mission status code) aren't independently re-verified here, so
+// they're exposed as raw editable numbers rather than translated into a guessed label.
+var FIELD_NAME_TREE = {
+  1: { name: 'class' }, 2: { name: 'level' }, 3: { name: 'xp' }, 4: { name: 'unspent skill points' },
+  6: { name: 'currency (packed)' }, 7: { name: 'playthroughs completed' },
+  11: { name: 'ammo pool' }, 13: { name: 'backpack slot info' },
+  15: { name: 'challenge stats (packed, see apocalyptech/borderlands2 challenges.py for the exact bit layout)' },
+  16: { name: 'active fast travel station' }, 17: { name: 'last fast travel station' },
+  18: {
+    name: 'mission', children: {
+      1: { name: 'playthrough' }, 2: { name: 'active' },
+      3: { name: 'mission data', children: { 1: { name: 'name' }, 2: { name: 'status' }, 3: { name: 'is from DLC' }, 4: { name: 'dlc id' }, 11: { name: 'level' } } }
+    }
+  },
+  19: { name: 'appearance', children: { 1: { name: 'name' }, 2: { name: 'color1' }, 3: { name: 'color2' }, 4: { name: 'color3' } } },
+  21: { name: 'mission number' },
+  23: { name: 'unlocks (raw bytes bitmask)' }, 24: { name: 'unlock notifications (raw bytes)' },
+  29: { name: 'game stage', children: { 1: { name: 'name' }, 2: { name: 'level' }, 3: { name: 'is from DLC' }, 4: { name: 'dlc id' }, 5: { name: 'playthrough' } } },
+  30: { name: 'area', children: { 1: { name: 'name' }, 2: { name: 'unknown' } } },
+  35: { name: 'wearing' }, 36: { name: 'black market' }, 37: { name: 'active mission' },
+  38: { name: 'challenge unlocked', children: { 1: { name: 'name' }, 2: { name: 'is from DLC' }, 3: { name: 'dlc id' } } },
+  41: { name: 'bank item' },
+  43: { name: 'lockout', children: { 1: { name: 'name' }, 2: { name: 'time' }, 3: { name: 'is from DLC' }, 4: { name: 'dlc id' } } },
+  46: { name: 'explored areas (raw bytes)' }, 49: { name: 'current playthrough' },
+  53: { name: 'item' }, 54: { name: 'weapon' }, 55: { name: 'stats bonuses disabled' }, 56: { name: 'bank slots' }
 };
+function treeNode(path) {
+  var node = { children: FIELD_NAME_TREE };
+  for (var i = 0; i < path.length; i++) { node = node.children && node.children[path[i]]; if (!node) return null; }
+  return node;
+}
 function hexToBytes(s) {
   s = String(s).replace(/[^0-9a-fA-F]/g, ''); if (s.length % 2) s = '0' + s;
   var b = new Uint8Array(s.length / 2); for (var i = 0; i < b.length; i++) b[i] = parseInt(s.substr(i * 2, 2), 16);
@@ -692,12 +724,12 @@ function rawValueCell(e, onchange) {
   });
   return h('div', null, ta, mode);
 }
-function rawTable(M, depth) {
-  depth = depth || 0;
+function rawTable(M, path) {
+  path = path || [];
   var t = h('table');
   t.appendChild(h('tr', null, h('th', { text: '#' }), h('th', { text: 'name' }), h('th', { text: 'type' }), h('th', { text: 'value' }), h('th', { text: '' })));
   M.entries.slice().forEach(function (e) {
-    var nm = SAVE_FIELD_NAMES[e.n] || '';
+    var node = treeNode(path.concat([e.n])), nm = node ? node.name : '';
     var td5 = h('td');
     var tr = h('tr', null, h('td', { text: String(e.n) }), h('td', { class: 'mu', text: nm || '—' }), h('td', { class: 'mu', text: wtLabel(e.wt) }),
       h('td', null, rawValueCell(e, dirty)), td5);
@@ -708,7 +740,7 @@ function rawTable(M, depth) {
           var sub = M.sub(e);
           var panel = h('div', { class: 'card', style: 'margin:6px 0 10px 18px;border-left:3px solid #456', text: '' });
           panel.appendChild(h('div', { class: 'mu', text: 'Sub-message of field ' + e.n + (nm ? ' (' + nm + ')' : '') + ' — ' + sub.entries.length + ' field(s)' }));
-          panel.appendChild(rawTable(sub, depth + 1));
+          panel.appendChild(rawTable(sub, path.concat([e.n])));
           panel.appendChild(h('button', { class: 'b s sm', text: 'Hide', onclick: function () { panel.remove(); } }));
           tr.insertAdjacentElement ? tr.parentNode.insertBefore(panel, tr.nextSibling) : t.appendChild(panel);
         } catch (er) { toast('Not a valid sub-message: ' + er.message); }
@@ -746,7 +778,7 @@ function advancedRawPanel(M) {
     class: 'b s', text: 'Show advanced: all raw save fields', onclick: function () {
       open = !open; body.textContent = '';
       btn.textContent = open ? 'Hide advanced fields' : 'Show advanced: all raw save fields';
-      if (open) { body.appendChild(h('div', { class: 'mu', text: 'Every field the parser found, by number. Expand "bytes / message" fields to dig into challenges, missions, fast-travel unlocks, and anything else not named above.' })); body.appendChild(rawTable(M, 0)); body.appendChild(addFieldForm(M)); }
+      if (open) { body.appendChild(h('div', { class: 'mu', text: 'Every field the parser found, by number. Expand "bytes / message" fields to dig into challenges, missions, fast-travel unlocks, and anything else not named above.' })); body.appendChild(rawTable(M, [])); body.appendChild(addFieldForm(M)); }
     }
   });
   return h('div', { class: 'card' }, h('h2', { text: 'Advanced' }), btn, body);
