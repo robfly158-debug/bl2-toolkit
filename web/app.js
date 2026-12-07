@@ -764,7 +764,7 @@ function invertStructure(struct) {
 function writeProtobufValue(wt, value) {
   if (wt === 0) { var o = []; B.writeVar(value, o); return Uint8Array.from(o); }
   if (wt === 1) { var d8 = new Uint8Array(8); new DataView(d8.buffer).setBigUint64(0, BigInt(value), true); return d8; }
-  if (wt === 5) { var d4 = new Uint8Array(4); new DataView(d4.buffer).setUint32(0, Number(value) >>> 0, true); return d4; }
+  if (wt === 5) { if (value instanceof Uint8Array) return value; var d4 = new Uint8Array(4); new DataView(d4.buffer).setUint32(0, Number(value) >>> 0, true); return d4; }
   var lo = []; B.writeVar(value.length, lo); return B.concat([Uint8Array.from(lo), value]);
 }
 function writeFieldsDict(d) {
