@@ -527,7 +527,8 @@ root.BL2 = {
   huffEncode: huffEncode, huffDecode: huffDecode, pbParse: pbParse, pbSer: pbSer, encEntry: encEntry, Msg: Msg,
   unwrapSave: unwrapSave, wrapSave: wrapSave, detectPlatform: detectPlatform, PLATFORMS: PLATFORMS,
   parseProfile: parseProfile, serializeProfile: serializeProfile, wrapProfile: wrapProfile, PTYPES: PTYPES,
-  barDecode: barDecode, barEncode: barEncode, decodeSerial: decodeSerial, encodeSerial: encodeSerial
+  barDecode: barDecode, barEncode: barEncode, decodeSerial: decodeSerial, encodeSerial: encodeSerial,
+  readVar: readVar, writeVar: writeVar
 };
 if (typeof module !== 'undefined') module.exports = root.BL2;
 })(typeof window !== 'undefined' ? window : globalThis);

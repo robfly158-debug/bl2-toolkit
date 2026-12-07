@@ -329,6 +329,9 @@ function viewSave() {
     list.forEach(function (e) { inv.appendChild(itemRow(M, g[1], e)); });
   });
   c.appendChild(inv);
+  c.appendChild(missionsPanel(M));
+  c.appendChild(challengesPanel(M));
+  c.appendChild(jsonPanel(M));
   c.appendChild(advancedRawPanel(M));
   c.appendChild(h('div', { class: 'card' }, h('button', { class: 'b', text: 'Save edited save file', onclick: doSave }),
     h('div', { class: 'mu', text: 'Output is verified by re-reading it before it is written.' })));
@@ -636,6 +639,279 @@ window.__BL2 = { BS: BS, setType: setType, pickDefaults: pickDefaults, buildSeri
 render();
 })();
 
+
+/* ---------- apocalyptech-compatible JSON import/export, missions, challenges ----------
+ * SAVE_STRUCTURE below is a field-for-field JS port of AppBL2.create_save_structure()
+ * from apocalyptech/borderlands2 (github.com/apocalyptech/borderlands2, borderlands/bl2.py),
+ * an independent, actively maintained BL2 save editor with its own JSON export format.
+ * Porting that exact structure -- rather than inventing our own -- means JSON exported here
+ * uses the same field names as that project's `--output json`, and the two are at least
+ * partially interchangeable/diffable.
+ *
+ * Known, stated limitation (not guessed around): item/weapon/bank "data" sub-fields are
+ * apocalyptech's own {set, level, parts:[{lib,asset}]} bit-decomposed item representation,
+ * built from item_header_sizes/item_sizes tables in their bl2_data.py that haven't been
+ * pulled into this toolkit. Decomposing those without those verified tables would mean
+ * guessing bit widths -- exactly what this project avoids. So here those fields round-trip
+ * losslessly as raw base64 ("_base64") instead: importing/exporting here never corrupts an
+ * item, but editing individual item parts via this JSON isn't supported -- use the Guns tab.
+ */
+var BLACK_MARKET_KEYS = ['rifle', 'pistol', 'launcher', 'shotgun', 'smg', 'sniper', 'grenade', 'backpack', 'bank'];
+var SAVE_STRUCTURE = {
+  1: 'class', 2: 'level', 3: 'experience', 4: 'skill_points',
+  6: ['currency', true, 'packed0'],
+  7: 'playthroughs_completed',
+  8: ['skills', true, { 1: 'name', 2: 'level', 3: 'unknown3', 4: 'unknown4' }],
+  11: ['resources', true, { 1: 'resource', 2: 'pool', 3: ['amount', false, 'float32'], 4: 'level' }],
+  13: ['sizes', false, { 1: 'inventory', 2: 'weapon_slots', 3: 'weapon_slots_shown' }],
+  15: ['stats', false, 'challenges'],
+  16: ['active_fast_travel', true, null],
+  17: 'last_fast_travel',
+  18: ['missions', true, { 1: 'playthrough', 2: 'active', 3: ['data', true, {
+    1: 'name', 2: 'status', 3: 'is_from_dlc', 4: 'dlc_id', 5: ['unknown5', false, 'bytesArr'],
+    6: 'unknown6', 7: ['unknown7', false, 'bytesArr'], 8: 'unknown8', 9: 'unknown9', 10: 'unknown10', 11: 'level'
+  }] }],
+  19: ['appearance', false, {
+    1: 'name', 2: ['color1', false, { 1: 'a', 2: 'r', 3: 'g', 4: 'b' }],
+    3: ['color2', false, { 1: 'a', 2: 'r', 3: 'g', 4: 'b' }], 4: ['color3', false, { 1: 'a', 2: 'r', 3: 'g', 4: 'b' }]
+  }],
+  20: 'save_game_id', 21: 'mission_number',
+  23: ['unlocks', false, 'bytesArr'], 24: ['unlock_notifications', false, 'bytesArr'],
+  25: 'time_played', 26: 'save_timestamp',
+  29: ['game_stages', true, { 1: 'name', 2: 'level', 3: 'is_from_dlc', 4: 'dlc_id', 5: 'playthrough' }],
+  30: ['areas', true, { 1: 'name', 2: 'unknown2' }],
+  34: ['id', false, { 1: ['a', false, 'fixed32raw'], 2: ['b', false, 'fixed32raw'], 3: ['c', false, 'fixed32raw'], 4: ['d', false, 'fixed32raw'] }],
+  35: ['wearing', true, null],
+  36: ['black_market', false, 'blackmarket'],
+  37: 'active_mission',
+  38: ['challenges', true, { 1: 'name', 2: 'is_from_dlc', 3: 'dlc_id' }],
+  41: ['bank', true, { 1: ['data', false, 'itemraw'] }],
+  43: ['lockouts', true, { 1: 'name', 2: 'time', 3: 'is_from_dlc', 4: 'dlc_id' }],
+  46: ['explored_areas', true, null],
+  49: 'active_playthrough',
+  53: ['items', true, { 1: ['data', false, 'itemraw'], 2: 'unknown2', 3: 'is_equipped', 4: 'star' }],
+  54: ['weapons', true, { 1: ['data', false, 'itemraw'], 2: 'slot', 3: 'star', 4: 'unknown4' }],
+  55: 'stats_bonuses_disabled', 56: 'bank_size'
+};
+function b64ToBytes(s) { var bin = atob(s), out = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+function strToBytes(s) { var out = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xFF; return out; }
+function scalarOf(e) {
+  if (e.wt === 0) { var n = e.v; return (n <= 9007199254740991n && n >= 0n) ? Number(n) : n.toString(); }
+  if (e.wt === 1) { var v8 = new DataView(e.data.buffer, e.data.byteOffset, 8).getBigUint64(0, true); return (v8 <= 9007199254740991n) ? Number(v8) : v8.toString(); }
+  if (e.wt === 5) return new DataView(e.data.buffer, e.data.byteOffset, 4).getUint32(0, true);
+  var s = ''; for (var i = 0; i < e.data.length; i++) s += String.fromCharCode(e.data[i]); return s;
+}
+function unpackVarints(data) { var out = [], p = 0; while (p < data.length) { var r = B.readVar(data, p); out.push(Number(r[0])); p = r[1]; } return out; }
+function isPlatformBE() { return (B.PLATFORMS[S.platform] || {}).endian === 'be'; }
+function decodeChallengeStats(data) {
+  var le = !isPlatformBE(), dv = new DataView(data.buffer, data.byteOffset, data.length);
+  var unknown = dv.getInt32(0, le), sizeInBytes = dv.getUint32(4, le), numChallenges = dv.getUint16(8, le);
+  if (sizeInBytes + 8 !== data.length) throw new Error('challenge stats size mismatch');
+  if (numChallenges * 12 !== sizeInBytes - 2) throw new Error('challenge stats count mismatch');
+  var out = [];
+  for (var i = 0; i < numChallenges; i++) {
+    var off = 10 + i * 12;
+    out.push({ id: dv.getUint16(off, le), first_one: dv.getUint8(off + 2), total_value: dv.getUint32(off + 3, le), second_one: dv.getUint8(off + 7), previous_value: dv.getUint32(off + 8, le) });
+  }
+  return { unknown: unknown, challenges: out };
+}
+function encodeChallengeStats(obj) {
+  var le = !isPlatformBE(), list = obj.challenges || [];
+  var buf = new Uint8Array(10 + list.length * 12), dv = new DataView(buf.buffer);
+  dv.setInt32(0, obj.unknown || 0, le); dv.setUint32(4, list.length * 12 + 2, le); dv.setUint16(8, list.length, le);
+  list.forEach(function (c, i) {
+    var off = 10 + i * 12;
+    dv.setUint16(off, c.id, le); dv.setUint8(off + 2, c.first_one); dv.setUint32(off + 3, c.total_value, le);
+    dv.setUint8(off + 7, c.second_one); dv.setUint32(off + 8, c.previous_value, le);
+  });
+  return buf;
+}
+function decodeBlackMarket(data) { var vals = unpackVarints(data), obj = {}; BLACK_MARKET_KEYS.forEach(function (k, i) { if (i < vals.length) obj[k] = vals[i]; }); return obj; }
+function encodeBlackMarket(obj) { var o = []; BLACK_MARKET_KEYS.forEach(function (k) { if (obj[k] !== undefined) B.writeVar(BigInt(Math.trunc(obj[k])), o); }); return Uint8Array.from(o); }
+function applyStructureFromMsg(M, struct) {
+  var byNum = {};
+  M.entries.forEach(function (e) { (byNum[e.n] = byNum[e.n] || []).push(e); });
+  var fields = {}, raw = {};
+  Object.keys(byNum).forEach(function (k) {
+    var n = Number(k), data = byNum[k], mapping = struct[n];
+    if (mapping === undefined) { raw[n] = data.map(function (e) { return [e.wt, e.wt === 2 ? Array.from(e.data) : scalarOf(e)]; }); return; }
+    if (typeof mapping === 'string') { fields[mapping] = scalarOf(data[0]); return; }
+    var name = mapping[0], repeated = mapping[1], child = mapping[2];
+    if (child === null || child === undefined) { var vals = data.map(scalarOf); fields[name] = repeated ? vals : vals[0]; }
+    else if (child === 'packed0') { fields[name] = unpackVarints(data[0].data); }
+    else if (child === 'fixed32raw') { var v2 = data.map(function (e) { return new DataView(e.data.buffer, e.data.byteOffset, 4).getUint32(0, true); }); fields[name] = repeated ? v2 : v2[0]; }
+    else if (child === 'float32') { var v3 = data.map(function (e) { return new DataView(e.data.buffer, e.data.byteOffset, 4).getFloat32(0, true); }); fields[name] = repeated ? v3 : v3[0]; }
+    else if (child === 'bytesArr') { var v4 = data.map(function (e) { return Array.from(e.data); }); fields[name] = repeated ? v4 : v4[0]; }
+    else if (child === 'challenges') { fields[name] = decodeChallengeStats(data[0].data); }
+    else if (child === 'blackmarket') { fields[name] = decodeBlackMarket(data[0].data); }
+    else if (child === 'itemraw') { var v5 = data.map(function (e) { return { _base64: b64(e.data) }; }); fields[name] = repeated ? v5 : v5[0]; }
+    else { var v6 = data.map(function (e) { return applyStructureFromMsg(M.sub(e), child); }); fields[name] = repeated ? v6 : v6[0]; }
+  });
+  if (Object.keys(raw).length) fields._raw = raw;
+  return fields;
+}
+function invertStructure(struct) {
+  var inv = {};
+  Object.keys(struct).forEach(function (k) {
+    var num = Number(k), v = struct[num];
+    if (Array.isArray(v)) {
+      var name = v[0], repeated = v[1], child = v[2];
+      inv[name] = (child !== null && typeof child === 'object') ? [num, repeated, invertStructure(child)] : [num, repeated, child];
+    } else { inv[v] = num; }
+  });
+  return inv;
+}
+function writeProtobufValue(wt, value) {
+  if (wt === 0) { var o = []; B.writeVar(value, o); return Uint8Array.from(o); }
+  if (wt === 1) { var d8 = new Uint8Array(8); new DataView(d8.buffer).setBigUint64(0, BigInt(value), true); return d8; }
+  if (wt === 5) { var d4 = new Uint8Array(4); new DataView(d4.buffer).setUint32(0, Number(value) >>> 0, true); return d4; }
+  var lo = []; B.writeVar(value.length, lo); return B.concat([Uint8Array.from(lo), value]);
+}
+function writeFieldsDict(d) {
+  var parts = [];
+  Object.keys(d).map(Number).sort(function (a, b) { return a - b; }).forEach(function (key) {
+    d[key].forEach(function (pair) {
+      var wt = pair[0], value = pair[1];
+      if (value && value.__sub) { value = writeFieldsDict(value.dict); wt = 2; }
+      var tagArr = []; B.writeVar((BigInt(key) << 3n) | BigInt(wt), tagArr);
+      parts.push(Uint8Array.from(tagArr)); parts.push(writeProtobufValue(wt, value));
+    });
+  });
+  return B.concat(parts);
+}
+function buildFieldsDictFromJson(obj, inv) {
+  var result = {};
+  if (obj._raw) {
+    Object.keys(obj._raw).forEach(function (k) {
+      result[Number(k)] = obj._raw[k].map(function (pair) {
+        var wt = pair[0], v = pair[1];
+        if (wt === 2) return [2, Uint8Array.from(v)];
+        if (wt === 1) return [1, BigInt(v)];
+        if (wt === 5) return [5, Number(v)];
+        return [0, BigInt(typeof v === 'string' ? v : Math.trunc(v))];
+      });
+    });
+  }
+  Object.keys(obj).forEach(function (k) {
+    if (k === '_raw') return;
+    var mapping = inv[k]; if (mapping === undefined) throw new Error('Unknown key "' + k + '" in JSON');
+    var value = obj[k];
+    if (typeof mapping === 'number') {
+      var wt0 = (typeof value === 'string') ? 2 : 0;
+      result[mapping] = [[wt0, wt0 === 2 ? strToBytes(value) : BigInt(Math.trunc(value))]];
+      return;
+    }
+    var key = mapping[0], repeated = mapping[1], child = mapping[2];
+    if (child === null || child === undefined) {
+      var list0 = repeated ? value : [value];
+      result[key] = list0.map(function (v) { var wt = (typeof v === 'string') ? 2 : 0; return [wt, wt === 2 ? strToBytes(v) : BigInt(Math.trunc(v))]; });
+    } else if (child === 'packed0') {
+      var o = []; value.forEach(function (v) { B.writeVar(BigInt(Math.trunc(v)), o); });
+      result[key] = [[2, Uint8Array.from(o)]];
+    } else if (child === 'fixed32raw') {
+      result[key] = [[5, Number(value)]];
+    } else if (child === 'float32') {
+      var list1 = repeated ? value : [value];
+      result[key] = list1.map(function (v) { var d = new Uint8Array(4); new DataView(d.buffer).setFloat32(0, Number(v), true); return [5, d]; });
+    } else if (child === 'bytesArr') {
+      var list2 = repeated ? value : [value];
+      result[key] = list2.map(function (v) { return [2, Uint8Array.from(v)]; });
+    } else if (child === 'challenges') {
+      result[key] = [[2, encodeChallengeStats(value)]];
+    } else if (child === 'blackmarket') {
+      result[key] = [[2, encodeBlackMarket(value)]];
+    } else if (child === 'itemraw') {
+      var list3 = repeated ? value : [value];
+      result[key] = list3.map(function (v) { return [2, b64ToBytes(v._base64)]; });
+    } else {
+      var list4 = repeated ? value : [value];
+      result[key] = list4.map(function (v) { return [2, { __sub: true, dict: buildFieldsDictFromJson(v, child) }]; });
+    }
+  });
+  return result;
+}
+function numInput(val, onchange) {
+  var i = h('input', { type: 'number', value: val, style: 'width:80px' });
+  i.addEventListener('change', function () { onchange(Number(i.value)); });
+  return i;
+}
+function missionsPanel(M) {
+  var entries = M.all(18), body = h('div');
+  entries.forEach(function (e) {
+    var sub = M.sub(e), active = sub.first(2);
+    var pBox = h('div', { class: 'card', style: 'margin:6px 0' },
+      h('div', { class: 'mu', text: 'Playthrough ' + sub.int(1) + (active ? ', active mission index ' + Number(BigInt.asIntN(32, active.v)) : '') }));
+    sub.all(3).forEach(function (me) {
+      var md = sub.sub(me), name = tail(md.str(1)) || '(unnamed)';
+      pBox.appendChild(h('div', { class: 'row' },
+        h('label', { text: name }),
+        h('span', { class: 'mu', text: 'status' }), numInput(md.int(2), function (v) { md.setInt(2, Math.round(v)); dirty(); }),
+        h('span', { class: 'mu', text: 'level' }), numInput(md.int(11), function (v) { md.setInt(11, Math.round(v)); dirty(); })));
+    });
+    body.appendChild(pBox);
+  });
+  var open = false, wrap = h('div'), btn = h('button', {
+    class: 'b s', text: 'Show missions (' + entries.length + ')', onclick: function () {
+      open = !open; wrap.textContent = ''; btn.textContent = open ? 'Hide missions' : 'Show missions (' + entries.length + ')';
+      if (open) wrap.appendChild(body);
+    }
+  });
+  return h('div', { class: 'card' }, h('h2', { text: 'Missions' }),
+    h('div', { class: 'mu', text: "Field numbers (playthrough/active/name/status/dlc/level) are verified against apocalyptech/borderlands2's save structure. The status code's in-game meaning isn't independently re-verified here, so it's left as a plain editable number rather than a guessed label." }),
+    btn, wrap);
+}
+function challengesPanel(M) {
+  var listEntries = M.all(38), statsEntry = M.first(15), stats = null;
+  try { stats = statsEntry ? decodeChallengeStats(statsEntry.data) : null; } catch (e) { stats = null; }
+  var body = h('div', { class: 'mu', text: listEntries.length + ' challenge-category record(s) (field 38); ' + (stats ? stats.challenges.length + ' challenge progress record(s) (field 15)' : 'no decodable challenge-progress data found') });
+  if (stats) {
+    var t = h('table');
+    t.appendChild(h('tr', null, h('th', { text: 'id' }), h('th', { text: 'current progress' }), h('th', { text: 'lifetime total' }), h('th', { text: 'post-reset baseline' })));
+    stats.challenges.forEach(function (c) {
+      var cur = numInput(c.total_value - c.previous_value, function (v) {
+        c.total_value = Math.max(0, Math.round(v)) + c.previous_value;
+        try { statsEntry.data = encodeChallengeStats(stats); statsEntry.raw = B.encEntry(statsEntry); dirty(); }
+        catch (er) { toast('Could not re-encode challenge stats: ' + er.message); }
+      });
+      t.appendChild(h('tr', null, h('td', { text: String(c.id) }), h('td', null, cur), h('td', { class: 'mu', text: String(c.total_value) }), h('td', { class: 'mu', text: String(c.previous_value) })));
+    });
+    body = h('div', null, body, t);
+  }
+  var open = false, wrap = h('div'), btn = h('button', { class: 'b s', text: 'Show challenges', onclick: function () { open = !open; wrap.textContent = ''; btn.textContent = open ? 'Hide challenges' : 'Show challenges'; if (open) wrap.appendChild(body); } });
+  return h('div', { class: 'card' }, h('h2', { text: 'Challenges' }),
+    h('div', { class: 'mu', text: "Binary layout of field 15 (packed challenge stats) is verified against apocalyptech/borderlands2's challenges.py. Challenge IDs aren't matched to names here (that needs their full challenge-ID database, not yet pulled in), so challenges are listed by numeric ID. \"Current progress\" = lifetime total minus the post-reset baseline, matching how the game displays it." }),
+    btn, wrap);
+}
+function jsonPanel(M) {
+  var exportBtn = h('button', {
+    class: 'b s', text: 'Export JSON (apocalyptech-compatible)', onclick: function () {
+      try {
+        var text = JSON.stringify(applyStructureFromMsg(M, SAVE_STRUCTURE), null, 4);
+        var a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/json' })), download: (S.name.replace(/\.[^.]*$/, '') || 'save') + '.json' });
+        document.body.appendChild(a); a.click(); a.remove(); toast('Exported JSON');
+      } catch (e) { toast('Export failed: ' + e.message, 6000); }
+    }
+  });
+  var fileInp = h('input', { type: 'file', accept: '.json', style: 'display:none' });
+  var importBtn = h('button', { class: 'b s', text: 'Import JSON', onclick: function () { fileInp.value = ''; fileInp.click(); } });
+  fileInp.addEventListener('change', function (ev) {
+    var f = ev.target.files[0]; if (!f) return;
+    var r = new FileReader();
+    r.onload = function () {
+      try {
+        var obj = JSON.parse(r.result);
+        var bytes = writeFieldsDict(buildFieldsDictFromJson(obj, invertStructure(SAVE_STRUCTURE)));
+        var newMsg = B.pbParse(bytes);
+        if (!B.eq(B.pbSer(newMsg), bytes)) throw new Error('internal re-serialization check failed');
+        S.save.msg = newMsg; dirty(); render(); toast('Imported JSON');
+      } catch (e) { toast('Import failed: ' + e.message, 6000); }
+    };
+    r.readAsText(f);
+  });
+  return h('div', { class: 'card' }, h('h2', { text: 'JSON import/export' }),
+    h('div', { class: 'mu', text: "Uses the same field names as apocalyptech/borderlands2's own `--output json`, so it can be hand-edited or diffed against that tool's output. Known gap: item/weapon/bank entries round-trip losslessly but as raw base64 (\"_base64\") rather than that project's decomposed {set, level, parts} item fields -- edit items on the Guns tab instead." }),
+    h('div', { class: 'row' }, exportBtn, importBtn, fileInp));
+}
 
 /* ---------- Advanced: raw save-field browser/editor ----------
  * Every named field above (level, xp, currency, ammo, items...) is a thin,

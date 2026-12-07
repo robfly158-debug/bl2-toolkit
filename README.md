@@ -39,6 +39,26 @@ parser decoded, lets you edit it directly (varint / hex / text), expand
 `bytes` fields into their own sub-message recursively, and add brand-new
 fields by number. No community BL2 save tool exposes this.
 
+## Missions, Challenges, and JSON import/export
+
+The Save tab now also has:
+
+- **Missions** — every mission record (per playthrough), with status and
+  level editable directly. Field numbers are verified against
+  [apocalyptech/borderlands2](https://github.com/apocalyptech/borderlands2);
+  the status code's in-game meaning isn't independently re-verified, so it's
+  shown as a plain number rather than a guessed label.
+- **Challenges** — decodes the packed challenge-stats binary blob (field 15)
+  using the exact layout documented in that project's `challenges.py`, and
+  lets you edit each challenge's current progress. Challenges are listed by
+  numeric ID (no name database is bundled yet).
+- **JSON import/export** — exports the save using the same field names as
+  apocalyptech's own `--output json`, so it's diffable/editable against that
+  tool's output. Items/weapons/bank entries round-trip losslessly but as raw
+  base64 rather than that project's decomposed item-part fields (which would
+  require pulling in their `item_header_sizes`/`item_sizes` bit-layout
+  tables) — edit individual items on the Guns tab instead.
+
 ## Headless save/profile editing
 
 ```bash
