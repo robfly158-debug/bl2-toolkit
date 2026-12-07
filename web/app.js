@@ -805,7 +805,6 @@ function render() {
 }
 window.__BL2 = { BS: BS, setType: setType, pickDefaults: pickDefaults, buildSerial: buildSerial, loadSerial: loadSerialIntoBuilder, slotList: slotList, S: S, open: openBytes, render: render, describe: describe };
 render();
-})();
 
 
 /* ---------- apocalyptech-compatible JSON import/export, missions, challenges ----------
@@ -1235,3 +1234,4 @@ function advancedRawPanel(M) {
   });
   return h('div', { class: 'card' }, h('h2', { text: 'Advanced' }), btn, body);
 }
+})();
