@@ -38,6 +38,7 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -74,6 +75,7 @@ jobs:
 
   release:
     needs: [ windows, android ]
+    if: always() && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -83,7 +85,9 @@ jobs:
         with:
           name: bl2-toolkit-windows
           path: dist
-      - uses: actions/download-artifact@v4
+      - name: Download Android APK (if that job produced one)
+        uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           name: bl2-toolkit-android
           path: dist
@@ -109,6 +113,6 @@ jobs:
             Automated build from commit ${{ github.sha }}.
 
             - **Windows**: `bl2-toolkit-windows.exe` - portable, just run it.
-            - **Android**: `bl2-toolkit-android.apk` - signed with the project's own stable release key, so installing this over a previously-installed copy updates it in place (no uninstall needed, no data loss).
+            - **Android**: `bl2-toolkit-android.apk` - signed with the project's own stable release key, so installing this over a previously-installed copy updates it in place (no uninstall needed, no data loss). If the Android signing job is currently broken, this release ships Windows-only until that's fixed; check the Actions tab for the android job's status.
 
             This is always the newest build - older releases stay available below but aren't "Latest" anymore.
