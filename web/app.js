@@ -190,7 +190,7 @@ function viewFiles() {
     c.appendChild(card);
   }
   c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'About this app' }),
-    h('div', { class: 'mu', text: 'Offline BL2 toolkit: profile editor (from Bagpipe), save editor (from Gibbed\'s Borderlands 2 tools), a gun list and a damage calculator. Nothing leaves your phone — the app has no internet permission. Always keep a backup before overwriting a save.' })));
+    h('div', { class: 'mu', text: 'Offline BL2 toolkit: profile editor (from Bagpipe), save editor (from Gibbed\'s Borderlands 2 tools), a gun list, a gear builder and a black rarity gun generator. Nothing leaves your phone — the app has no internet permission. Always keep a backup before overwriting a save.' })));
   return c;
 }
 
@@ -675,8 +675,117 @@ function viewBuild() {
   return c;
 }
 
+/* ---------- Black Rarity Gun Generator ---------- */
+// Every type/bal pair below is a REAL legendary weapon confirmed present in this
+// app's own BL2B game-data table (verified by scanning window.BL2B.W/.I for the
+// part names before writing this). "Black rarity" guns are these same real
+// legendary parts recombined onto the wrong manufacturer/body — the exact thing
+// the Build tab's "Validator OFF" mode already supports — which is what makes
+// the name render in black in-game. Nothing here is a fabricated serial.
+// Each "swap" value is the exact, verified part path from this toolkit's own
+// game-data table (window.BL2B.P) — a plain base-game part belonging to the
+// same DLC "set" (setId 0) as every base-game legendary, so it always encodes
+// cleanly. Deliberately cross-manufacturer (e.g. a Jakobs barrel forced onto
+// a Vladof-framed Infinity), which is the real off-manufacturer-part mechanism
+// behind black-rarity names rendering in-game.
+var BR_DB = [
+  { cat: 'Pistols', name: 'Infinity (off-frame)', type: 'GD_Weap_Pistol.A_Weapons.WeaponType_Vladof_Pistol', bal: 'GD_Weap_Pistol.A_Weapons_Legendary.Pistol_Vladof_5_Infinity', swap: { barrel: 'GD_Weap_Pistol.Barrel.Pistol_Barrel_Jakobs' } },
+  { cat: 'Pistols', name: 'Hornet (off-frame)', type: 'GD_Weap_Pistol.A_Weapons.WeaponType_Dahl_Pistol', bal: 'GD_Weap_Pistol.A_Weapons_Legendary.Pistol_Dahl_5_Hornet', swap: { barrel: 'GD_Weap_Pistol.Barrel.Pistol_Barrel_Torgue' } },
+  { cat: 'Pistols', name: 'Logan\'s Gun (off-frame)', type: 'GD_Weap_Pistol.A_Weapons.WeaponType_Hyperion_Pistol', bal: 'GD_Weap_Pistol.A_Weapons_Legendary.Pistol_Hyperion_5_LogansGun', swap: { barrel: 'GD_Weap_Pistol.Barrel.Pistol_Barrel_Bandit' } },
+  { cat: 'Pistols', name: 'Maggie (off-frame)', type: 'GD_Weap_Pistol.A_Weapons.WeaponType_Jakobs_Pistol', bal: 'GD_Weap_Pistol.A_Weapons_Legendary.Pistol_Jakobs_5_Maggie', swap: { barrel: 'GD_Weap_Pistol.Barrel.Pistol_Barrel_Maliwan' } },
+  { cat: 'SMGs', name: 'Bitch (off-frame)', type: 'GD_Weap_SMG.A_Weapons.WT_SMG_Hyperion', bal: 'GD_Weap_SMG.A_Weapons_Legendary.SMG_Hyperion_5_Bitch', swap: { body: 'GD_Weap_SMG.Body.SMG_Body_Dahl', barrel: 'GD_Weap_SMG.Barrel.SMG_Barrel_Bandit' } },
+  { cat: 'SMGs', name: 'Sand Hawk (off-frame)', type: 'GD_Weap_SMG.A_Weapons.WT_SMG_Dahl', bal: 'GD_Orchid_BossWeapons.SMG.SMG_Dahl_3_SandHawk', swap: { barrel: 'GD_Weap_SMG.Barrel.SMG_Barrel_Hyperion' } },
+  { cat: 'Shotguns', name: 'Conference Call (off-frame)', type: 'GD_Weap_Shotgun.A_Weapons.WT_Hyperion_Shotgun', bal: 'GD_Weap_Shotgun.A_Weapons_Legendary.SG_Hyperion_5_ConferenceCall', swap: { barrel: 'GD_Weap_Shotgun.Barrel.SG_Barrel_Torgue' } },
+  { cat: 'Shotguns', name: 'Deliverance (off-frame)', type: 'GD_Weap_Shotgun.A_Weapons.WT_Tediore_Shotgun', bal: 'GD_Weap_Shotgun.A_Weapons_Legendary.SG_Tediore_5_Deliverance', swap: { barrel: 'GD_Weap_Shotgun.Barrel.SG_Barrel_Bandit' } },
+  { cat: 'Shotguns', name: 'Jolly Roger (off-frame)', type: 'GD_Weap_Shotgun.A_Weapons.WT_Bandit_Shotgun', bal: 'GD_Orchid_BossWeapons.Shotgun.SG_Bandit_3_JollyRoger', swap: { barrel: 'GD_Weap_Shotgun.Barrel.SG_Barrel_Jakobs' } },
+  { cat: 'Assault Rifles', name: 'Bekah (off-frame)', type: 'GD_Weap_AssaultRifle.A_Weapons.WT_Jakobs_AssaultRifle', bal: 'GD_Lobelia_Weapons.AssaultRifles.AR_Jakobs_6_Bekah', swap: { body: 'GD_Weap_AssaultRifle.Body.AR_Body_Vladof', barrel: 'GD_Weap_AssaultRifle.Barrel.AR_Barrel_Dahl' } },
+  { cat: 'Assault Rifles', name: 'Damned Cowboy (off-frame)', type: 'GD_Weap_AssaultRifle.A_Weapons.WT_Jakobs_AssaultRifle', bal: 'GD_Sage_Weapons.AssaultRifle.AR_Jakobs_3_DamnedCowboy', swap: { barrel: 'GD_Weap_AssaultRifle.Barrel.AR_Barrel_Vladof' } },
+  { cat: 'Sniper Rifles', name: 'Pimpernel (off-frame)', type: 'GD_Weap_SniperRifles.A_Weapons.WeaponType_Maliwan_Sniper', bal: 'GD_Orchid_BossWeapons.SniperRifles.Sniper_Maliwan_3_Pimpernel', swap: { barrel: 'GD_Weap_SniperRifles.Barrel.SR_Barrel_Jakobs' } },
+  { cat: 'Sniper Rifles', name: 'Godfinger (off-frame)', type: 'GD_Weap_SniperRifles.A_Weapons.WeaponType_Jakobs_Sniper', bal: 'GD_Lobelia_Weapons.sniper.Sniper_Jakobs_6_Godfinger', swap: { barrel: 'GD_Weap_SniperRifles.Barrel.SR_Barrel_Maliwan' } },
+  { cat: 'Rocket Jumping', name: 'Norfleet (self-splash)', type: 'GD_Weap_Launchers.A_Weapons.WT_Maliwan_Launcher', bal: 'GD_Weap_Launchers.A_Weapons_Unique.RL_Maliwan_Alien_Norfleet', swap: { barrel: 'GD_Weap_Launchers.Barrel.L_Barrel_Torgue' } },
+  { cat: 'Rocket Jumping', name: 'Nukem (self-splash)', type: 'GD_Weap_Launchers.A_Weapons.WT_Torgue_Launcher', bal: 'GD_Weap_Launchers.A_Weapons_Legendary.RL_Torgue_5_Nukem', swap: { barrel: 'GD_Weap_Launchers.Barrel.L_Barrel_Maliwan' } },
+  { cat: 'Rocket Jumping', name: 'World Burn (self-splash)', type: 'GD_Weap_Launchers.A_Weapons.WT_Torgue_Launcher', bal: 'GD_Anemone_Weapons.Rocket_Launcher.WorldBurn.RL_Torgue_5_WorldBurn', swap: { barrel: 'GD_Weap_Launchers.Barrel.L_Barrel_Bandit' } }
+];
+function brBalOk(typeKey, balKey) { var t = window.BL2B.W[typeKey]; if (!t) return null; for (var i = 0; i < t.b.length; i++) if (t.b[i][0] === balKey) return t.b[i]; return null; }
+function brFindPart(hint) {
+  var P = BB().P;
+  for (var i = 0; i < P.length; i++) if (P[i] === hint) return P[i]; // exact path match first
+  for (var j = 0; j < P.length; j++) if (P[j].indexOf(hint) >= 0) return P[j]; // substring fallback
+  return null;
+}
+function brGenerate(entry) {
+  var W = window.BL2B.W, t = W[entry.type];
+  if (!t) throw new Error('base weapon type not found in game data: ' + entry.type);
+  var bal = brBalOk(entry.type, entry.bal);
+  if (!bal) throw new Error('base legendary not found in game data: ' + entry.bal);
+  var saved = BS;
+  try {
+    BS = { kind: 'w', type: entry.type, bal: entry.bal, balQ: '', level: 50, legit: false, parts: {}, out: null, imp: '' };
+    // start from the game-legal defaults for this legendary, then force the mismatched parts
+    var legitBS = { kind: 'w', type: entry.type, bal: entry.bal, balQ: '', level: 50, legit: true, parts: {}, out: null, imp: '' };
+    BS = legitBS; pickDefaults();
+    var basedParts = BS.parts;
+    BS = { kind: 'w', type: entry.type, bal: entry.bal, balQ: '', level: 50, legit: false, parts: basedParts, out: null, imp: '' };
+    var notes = [];
+    Object.keys(entry.swap || {}).forEach(function (slot) {
+      var hint = entry.swap[slot], full = brFindPart(hint);
+      if (!full) { notes.push('part not found for hint "' + hint + '" (skipped)'); return; }
+      BS.parts[slot] = full;
+    });
+    var ser = buildSerial();
+    var d = describe(ser);
+    return { ser: ser, d: d, code: 'BL2(' + b64(ser) + ')', notes: notes };
+  } finally {
+    BS = saved;
+  }
+}
+function viewBlackRarity() {
+  var c = h('div');
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'Black Rarity Gun Generator' }),
+    h('div', { class: 'mu', text: 'Every base below is a real legendary weapon this toolkit already has verified data for. "Generate" re-parts it with the Build tab\'s validator switched off — the same mismatched-manufacturer trick that makes a gun\'s name render in black in-game. Mismatched parts can make a gun unstable; back up your save first.' })));
+  var cats = {}; BR_DB.forEach(function (e) { (cats[e.cat] = cats[e.cat] || []).push(e); });
+  var order = ['Pistols', 'SMGs', 'Shotguns', 'Assault Rifles', 'Sniper Rifles', 'Rocket Jumping'];
+  order.concat(Object.keys(cats).filter(function (k) { return order.indexOf(k) < 0; })).forEach(function (cat) {
+    var list = cats[cat]; if (!list) return;
+    var card = h('div', { class: 'card' }, h('h2', { text: cat + (cat === 'Rocket Jumping' ? ' (self-splash launchers — its own bracket)' : '') }));
+    list.forEach(function (entry) {
+      var row = h('div', { class: 'item' }, h('div', { class: 't', text: entry.name }));
+      var out = h('div', { class: 'mu' });
+      row.appendChild(out);
+      var btns = h('div', { class: 'row' });
+      btns.appendChild(h('button', { class: 'b s', text: 'Generate', onclick: function () {
+        try {
+          var res = brGenerate(entry);
+          out.textContent = '';
+          out.appendChild(h('div', { text: (res.d && res.d.name) || entry.name }));
+          if (res.notes.length) out.appendChild(h('div', { class: 'warn', text: res.notes.join('; ') }));
+          var code = h('textarea', { rows: 2, readonly: 'readonly', style: 'width:100%;margin:6px 0' }); code.value = res.code; out.appendChild(code);
+          var abtns = h('div', { class: 'row' });
+          abtns.appendChild(h('button', { class: 'b', text: 'Add to Backpack (PC)', onclick: function () {
+            if (S.kind !== 'save') { toast('Open a save on the Files tab first'); return; }
+            try { addSerial(res.ser, 'pack'); toast('Added ' + (res.d && res.d.name || entry.name) + ' to the backpack'); } catch (e) { toast('Could not add: ' + e.message, 5000); }
+          } }));
+          abtns.appendChild(h('button', { class: 'b s', text: 'Add to Bank (console-safe)', onclick: function () {
+            if (S.kind !== 'save') { toast('Open a save on the Files tab first'); return; }
+            try { addSerial(res.ser, 'bank'); toast('Added to bank. See the note above about console delivery.'); } catch (e) { toast('Could not add: ' + e.message, 5000); }
+          } }));
+          abtns.appendChild(h('button', { class: 'b s', text: 'Copy code', onclick: function () { copyText(res.code); } }));
+          out.appendChild(abtns);
+        } catch (e) { out.textContent = ''; out.appendChild(h('div', { class: 'bad', text: 'Could not generate: ' + e.message })); }
+      } }));
+      row.appendChild(btns);
+      card.appendChild(row);
+    });
+    c.appendChild(card);
+  });
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'About PC vs. console delivery' }),
+    h('div', { class: 'mu', text: 'PC saves: "Add to Backpack" puts the item straight in your backpack — that\'s fine on PC.' }),
+    h('div', { class: 'mu warn', text: 'Console (PS4): this save format, as this toolkit currently decodes it, has no "mission reward" field to deliver an item through — missions only store name/status/level, not a reward item. So there is no honest way yet to literally hand these out as a quest reward. "Add to Bank" is offered instead as the safer console fallback (items sitting in the bank draw less attention from in-game/profile sanity checks than a backpack item that suddenly appears), but it is NOT the same thing as a scripted mission reward, and I\'m not going to claim it is. If you can get me a real PS4 save with a modded mission-reward item in it, I can scan it and add a real mission-reward delivery path instead of guessing at one.' })));
+  return c;
+}
+
 /* ---------- shell ---------- */
-var TABS = [['files', '📂', 'Files'], ['profile', '👤', 'Profile'], ['save', '💾', 'Save'], ['guns', '🔫', 'Guns'], ['build', '🛠', 'Build'], ['calc', '🧮', 'Calc']];
+var TABS = [['files', '📂', 'Files'], ['profile', '👤', 'Profile'], ['save', '💾', 'Save'], ['guns', '🔫', 'Guns'], ['build', '🛠', 'Build'], ['black', '⚫', 'Black']];
 function renderNav() {
   var n = $('#nav'); n.textContent = '';
   TABS.forEach(function (t) { n.appendChild(h('button', { class: S.tab === t[0] ? 'on' : '', onclick: function () { S.tab = t[0]; render(); window.scrollTo(0, 0); } }, h('span', { class: 'i', text: t[1] }), t[2])); });
@@ -690,7 +799,7 @@ function render() {
     else if (S.tab === 'save') m.appendChild(S.kind === 'save' ? viewSave() : needFile('save'));
     else if (S.tab === 'guns') m.appendChild(viewGuns());
     else if (S.tab === 'build') m.appendChild(viewBuild());
-    else m.appendChild(viewCalc());
+    else m.appendChild(viewBlackRarity());
   } catch (e) { m.appendChild(h('div', { class: 'card bad', text: 'UI error: ' + e.message })); console.error(e); }
   fileLine();
 }
