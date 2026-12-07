@@ -514,6 +514,12 @@ function encodeSerial(o, ALM) {
   var g = o.isWeapon ? ['WeaponTypes', 'BalanceDefs', 'Manufacturers'] : ['ItemTypes', 'BalanceDefs', 'Manufacturers'];
   put(g[0], o.refs.type); put(g[1], o.refs.balance); put(g[2], o.refs.manu); w.write(o.grade, 7); w.write(o.level, 7);
   var pg = o.isWeapon ? 'WeaponParts' : 'ItemParts'; o.parts.forEach(function (p) { put(pg, p); });
+  // Any unwritten bits left in the last partially-filled byte must read as 1s (the format's
+  // "nothing here" padding, same as the 0xFF trailing bytes below), not the 0s BitW's backing
+  // array starts with — otherwise the checksum and the trim-to-original-length step below both
+  // go wrong for any item whose bitstream doesn't end on a byte boundary (i.e. almost all of them).
+  var usedBits = w.pos % 8;
+  if (usedBits !== 0 && w.b.length > 0) { w.b[w.b.length - 1] |= (0xFF << usedBits) & 0xFF; }
   var un = Uint8Array.from(w.b); if (un.length > 40) throw new Error('serial too long');
   var full = new Uint8Array(40).fill(255); full.set(un);
   var chk = serialCheck(full); full[5] = (chk >> 8) & 255; full[6] = chk & 255;

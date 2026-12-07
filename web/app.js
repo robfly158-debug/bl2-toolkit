@@ -255,6 +255,22 @@ function itemsOf(field) { return S.save.msg.all(field); }
 // fixed zeroed placeholder serial, field 2 holds -((level << 8) | 4) so it can be
 // told apart from a real item's quantity (always >= 0). Max in-game OP level is 10.
 function isOpEntry(sub) { if (!sub.first(2)) return false; var raw = sub.int(2); return raw < 0 && ((-raw) & 0xFF) === 4; }
+// BL2 stores several non-item "fake" entries in fields 53/54 for bookkeeping unrelated to real
+// gear — currency-on-hand, playthrough/UVHM-played flags, OP level unlocked, last OP selection,
+// etc (see Gibbed's SaveExpansion.cs / apocalyptech's savefile.py, which checks for a decoded
+// item whose set/library is 255 and every other packed field is the raw integer 0 — not the
+// same thing as our decoded "null" ref, which instead marks the *omitted-field* sentinel; a
+// zeroed-out field decodes here as a {a:0,s:0,useSet:false} ref object, not null). The OP-level
+// marker above (isOpEntry) is one specific instance of this family. This checks for any of them:
+// a real item's uniqueId is a random nonzero 32-bit encryption key, so uniqueId===0 combined
+// with setId===255 (verified against every such entry found in two real save files this session)
+// reliably flags the whole family without needing to replicate the zero-vs-null ref distinction.
+// Re-encoding any of these as if they were a real item (as bulkLevel/itemRow did before this fix)
+// corrupts them, since they aren't valid item data at all.
+function isFakeItemEntry(o) {
+  if (!o) return false;
+  return o.uniqueId === 0 && o.setId === 255;
+}
 function findOpEntry(M) {
   var es = M.all(53);
   for (var i = 0; i < es.length; i++) { var sub = M.sub(es[i]); if (isOpEntry(sub)) return sub; }
@@ -361,7 +377,12 @@ function viewSave() {
     h('button', { class: 'b s sm', text: 'Apply', onclick: bulkLevel }));
   inv.appendChild(bulk);
   groups.forEach(function (g) {
-    var list = M.all(g[1]); if (g[1] === 53) list = list.filter(function (e) { return !isOpEntry(M.sub(e)); });
+    var list = M.all(g[1]); if (g[1] === 53) list = list.filter(function (e) {
+      var sub = M.sub(e); if (isOpEntry(sub)) return false;
+      var ser = sub.bytes(1); if (!ser) return true;
+      var o; try { o = B.decodeSerial(ser, ALM); } catch (er) { return true; }
+      return !isFakeItemEntry(o);
+    });
     inv.appendChild(h('div', { class: 'mu', style: 'margin-top:10px', text: g[0] + ' (' + list.length + ')' }));
     list.forEach(function (e) { inv.appendChild(itemRow(M, g[1], e)); });
   });
@@ -411,6 +432,7 @@ function bulkLevel(explicitLevel) {
     var sub = M.sub(e); if (f === 53 && isOpEntry(sub)) return;
     var ser = sub.bytes(1); if (!ser) return; var d = describe(ser);
     if (!d.ok || d.weapon === undefined) { bad++; return; }
+    if (isFakeItemEntry(d.o)) return; // non-item bookkeeping entry (currency/playthrough/OP flags) — never touch
     try { var o = JSON.parse(JSON.stringify(d.o)); o.level = lv; sub.setBytes(1, B.encodeSerial(o, ALM)); n++; } catch (er) { bad++; }
   }); });
   dirty(); render(); toast('Set ' + n + ' items to level ' + lv + (bad ? ' (' + bad + ' skipped)' : ''));
