@@ -1016,7 +1016,7 @@ function missionsPanel(M) {
   entries.forEach(function (e) {
     var sub = M.sub(e), active = sub.first(2);
     var pBox = h('div', { class: 'card', style: 'margin:6px 0' },
-      h('div', { class: 'mu', text: 'Playthrough ' + sub.int(1) + (active ? ', active mission index ' + Number(BigInt.asIntN(32, active.v)) : '') }));
+      h('div', { class: 'mu', text: 'Playthrough ' + sub.int(1) + (active && active.wt === 0 ? ', active mission index ' + Number(BigInt.asIntN(32, active.v)) : '') }));
     sub.all(3).forEach(function (me) {
       var md = sub.sub(me), name = tail(md.str(1)) || '(unnamed)';
       pBox.appendChild(h('div', { class: 'row' },
