@@ -2,6 +2,11 @@
 (function () {
 'use strict';
 var B = window.BL2, D = window.BL2DATA, ALM = D.ALM;
+// Real Gibbed data dumps (Resources/Dumps/*.json from Gibbed.Borderlands2.GameInfo) not already
+// covered by data.js/guns.js/builder.js: missions, player class archetypes, fast-travel station
+// display names, DLC package/content listings, and developer-perk button-chain cheats. Guarded
+// with || {} so the app still works if this file is ever missing.
+var GB = window.BL2GIBBED || {};
 var $ = function (s, r) { return (r || document).querySelector(s); };
 function h(tag, attrs) {
   var e = document.createElement(tag);
@@ -426,7 +431,9 @@ function viewSave() {
   var c = h('div'), M = S.save.msg;
   var cls = M.str(1), lvl = M.int(2), xp = M.int(3);
   var cur = M.packedInts(6); while (cur.length < 5) cur.push(0);
-  var cc = h('div', { class: 'card' }, h('h2', { text: CLASS_NAMES[cls] ? CLASS_NAMES[cls] + ' — character' : 'Character' }));
+  var classInfo = GB.playerClasses && GB.playerClasses[cls];
+  var headTitle = CLASS_NAMES[cls] ? CLASS_NAMES[cls] + ' — ' + (classInfo && classInfo.class ? classInfo.class : 'character') : 'Character';
+  var cc = h('div', { class: 'card' }, h('h2', { text: headTitle }));
   cc.appendChild(numRow('Level (1–80)', lvl, function (v) { v = Math.max(1, Math.min(80, Math.round(v))); M.setInt(2, v); M.setInt(3, xpFor(v)); dirty(); render(); toast('Level ' + v + ' (XP set to match)'); }, { min: 1, max: 80 }));
   cc.appendChild(numRow('Experience points', xp, function (v) { v = Math.max(0, Math.round(v)); M.setInt(3, v); M.setInt(2, levelFor(v)); dirty(); render(); }));
   cc.appendChild(numRow('Unspent skill points', M.int(4), function (v) { M.setInt(4, Math.max(0, Math.round(v))); dirty(); }));
@@ -935,7 +942,11 @@ function viewBlackRarity() {
         h('option', { value: 'bank', text: 'Bank' }));
       dest.value = completedMissions.length ? 'reward' : ((S.platform && S.platform !== 'PC') ? 'bank' : 'pack');
       var missionSel = h('select', { style: completedMissions.length ? '' : 'display:none' });
-      completedMissions.forEach(function (m) { missionSel.appendChild(h('option', { value: String(m.ptIndex) + '\u0000' + m.name, text: m.name + ' (PT ' + (m.ptIndex + 1) + ')' })); });
+      completedMissions.forEach(function (m) {
+        var info = GB.missions && GB.missions[m.name];
+        var label = (info && info.name ? info.name : m.name) + ' (PT ' + (m.ptIndex + 1) + ')';
+        missionSel.appendChild(h('option', { value: String(m.ptIndex) + '\u0000' + m.name, text: label }));
+      });
       function syncMissionVisibility() { missionSel.style.display = (dest.value === 'reward') ? '' : 'none'; }
       dest.addEventListener('change', syncMissionVisibility); syncMissionVisibility();
       var btns = h('div', { class: 'row' }, h('label', { text: 'Deliver as' }), dest, missionSel,
@@ -1367,15 +1378,36 @@ function rawValueCell(e, onchange) {
   });
   return h('div', null, ta, mode);
 }
+// Friendly-name hints for a few raw leaf fields, sourced from the real Gibbed data dumps (GB) --
+// purely informational labels next to the still-raw, still-editable value; never changes what's
+// stored. Only wired where the mapping was verified against real save bytes (see data_gibbed.js's
+// generating script): mission codenames (field 18.3.1) directly match GB.missions' keys, and the
+// fast-travel station fields (16, repeated/discovered; 17, last-used) store the bare resource_name
+// string, confirmed by decoding real saves and checking every value resolves through
+// GB.travelStationsByResourceName. "dlc id" fields are deliberately left unmapped: nothing
+// independently confirms whether they index Downloadable Packages.json or Downloadable
+// Contents.json, and a wrong label would be worse than none.
+function rawFriendlyHint(fullPath, e) {
+  if (e.wt !== 2) return null;
+  var key = fullPath.join('.');
+  var text = tryUtf8(e.data);
+  if (text == null) return null;
+  if (key === '18.3.1' && GB.missions && GB.missions[text]) return GB.missions[text].name;
+  if ((key === '16' || key === '17') && GB.travelStationsByResourceName && GB.travelStationsByResourceName[text]) return GB.travelStationsByResourceName[text];
+  return null;
+}
 function rawTable(M, path) {
   path = path || [];
   var t = h('table');
   t.appendChild(h('tr', null, h('th', { text: '#' }), h('th', { text: 'name' }), h('th', { text: 'type' }), h('th', { text: 'value' }), h('th', { text: '' })));
   M.entries.slice().forEach(function (e) {
-    var node = treeNode(path.concat([e.n])), nm = node ? node.name : '';
+    var fullPath = path.concat([e.n]), node = treeNode(fullPath), nm = node ? node.name : '';
     var td5 = h('td');
+    var hint = rawFriendlyHint(fullPath, e);
+    var valCell = h('td', null, rawValueCell(e, dirty));
+    if (hint) valCell.appendChild(h('div', { class: 'mu', style: 'font-size:11px', text: '↳ ' + hint }));
     var tr = h('tr', null, h('td', { text: String(e.n) }), h('td', { class: 'mu', text: nm || '—' }), h('td', { class: 'mu', text: wtLabel(e.wt) }),
-      h('td', null, rawValueCell(e, dirty)), td5);
+      valCell, td5);
     if (e.wt === 2) {
       var expBtn = h('button', { class: 'b s sm', text: '▸ as message' });
       expBtn.addEventListener('click', function () {
@@ -1414,6 +1446,28 @@ function addFieldForm(M, after) {
   });
   return h('div', { class: 'row' }, h('label', { text: 'Add raw field' }), num, wtSel, val, btn);
 }
+// Read-only reference card for Gibbed's real "Developer Perks.json" dump -- the button-chain
+// cheat codes Gearbox left in retail builds for dev/QA accounts (e.g. holding both triggers twice
+// grants 10 free levels). Informational only, nothing here is written to the save.
+function devPerksPanel() {
+  var dp = GB.developerPerks;
+  if (!dp || !dp.perks || !dp.perks.length) return null;
+  var open = false;
+  var body = h('div', { class: 'hide' });
+  var btn = h('button', {
+    class: 'b s sm', text: 'Show developer button-chain cheats (reference only)', onclick: function () {
+      open = !open; body.classList.toggle('hide', !open);
+    }
+  });
+  dp.perks.forEach(function (p) {
+    body.appendChild(h('div', { class: 'row' },
+      h('span', { class: 'tag', text: (p.button_chain || []).join(' → ').replace(/XboxTypeS_/g, '') }),
+      h('span', { class: 'mu', text: p.command || '' })));
+  });
+  return h('div', { class: 'card' }, h('h2', { text: 'Developer perks' }),
+    h('div', { class: 'mu', text: 'Button-chain cheat codes left in retail builds for Gearbox dev/QA accounts (' + dp.perks.length + ' known). Reference only -- not wired to any control.' }),
+    btn, body);
+}
 function advancedRawPanel(M) {
   var open = false;
   var body = h('div');
@@ -1424,6 +1478,7 @@ function advancedRawPanel(M) {
       if (open) { body.appendChild(h('div', { class: 'mu', text: 'Every field the parser found, by number. Expand "bytes / message" fields to dig into challenges, missions, fast-travel unlocks, and anything else not named above.' })); body.appendChild(rawTable(M, [])); body.appendChild(addFieldForm(M)); }
     }
   });
-  return h('div', { class: 'card' }, h('h2', { text: 'Advanced' }), btn, body);
+  var dpPanel = devPerksPanel();
+  return h('div', null, h('div', { class: 'card' }, h('h2', { text: 'Advanced' }), btn, body), dpPanel || h('div'));
 }
 })();
