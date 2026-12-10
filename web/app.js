@@ -154,6 +154,49 @@ function addSerial(serial, where) {
   else { field = 53; nm.setBytes(1, ser); nm.setInt(2, 1); nm.setInt(3, 0); nm.setInt(4, 1); }
   M.addSub(field, nm); dirty(); return d;
 }
+/* ---------- real mission-reward-item delivery (field 18 = MissionPlaythroughData) ----------
+ * Confirmed from Gibbed's real ProtoBufFormats source this session (MissionPlaythroughData.cs,
+ * PendingMissionRewards.cs, PackedItemDataOptional.cs, PackedWeaponDataOptional.cs) and
+ * cross-checked against this toolkit's own SAVE_STRUCTURE field map for field 18:
+ *   WillowTwoPlayerSaveGame field 18 = repeated MissionPlaythroughData
+ *   MissionPlaythroughData: 1=PlayThroughNumber(int?) 2=ActiveMission(str) 3=MissionData(repeated)
+ *                            4=PendingMissionRewards(repeated)  5=FilteredMissions(repeated str)
+ *   PendingMissionRewards: 1=Mission(str,required) 4=PackedWeaponRewards(repeated) 5=PackedItemRewards(repeated)
+ *   PackedItemDataOptional / PackedWeaponDataOptional: 1=InventorySerialNumber(bytes) same shape
+ *     as the regular PackedItemData/PackedWeaponData this toolkit already writes for Backpack/Bank.
+ * This is how Black Rarity/hybrid guns actually have to load on console per the user's own
+ * report: as a real pending mission-reward item, not a Bank entry. The reward is attached to a
+ * mission the player has ALREADY completed in THEIR OWN save (status 4, read straight out of
+ * field 18 → field 3 → field 2, never a guessed/hardcoded mission id) — the Mission string is
+ * only a pointer PendingMissionRewards hangs off, it does not need to be currently active.
+ */
+function getCompletedMissions(M) {
+  var out = [], seen = {};
+  M.all(18).forEach(function (e, ptIndex) {
+    var pt = M.sub(e);
+    pt.all(3).forEach(function (me) {
+      var msub = pt.sub(me);
+      var name = msub.str(1), status = msub.first(2) ? msub.int(2) : null;
+      if (name && status === 4 && !seen[name]) { seen[name] = true; out.push({ ptIndex: ptIndex, name: name }); }
+    });
+  });
+  return out;
+}
+function addMissionRewardItem(serial, ptIndex, missionName) {
+  var M = S.save.msg, uid = (Math.random() * 0x7fffffff) >>> 0, d = B.decodeSerial(serial, ALM); d.uniqueId = uid;
+  var ser = B.encodeSerial(d, ALM);
+  var ptEntries = M.all(18);
+  if (!ptEntries[ptIndex]) throw new Error('no MissionPlaythroughData at index ' + ptIndex);
+  var pt = M.sub(ptEntries[ptIndex]);
+  // Find (or create) the PendingMissionRewards batch already attached to this mission.
+  var pmrEntries = pt.all(4), pmr = null;
+  for (var i = 0; i < pmrEntries.length; i++) { var sub = pt.sub(pmrEntries[i]); if (sub.str(1) === missionName) { pmr = sub; break; } }
+  if (!pmr) { pmr = new B.Msg(); pmr.setStr(1, missionName); pt.addSub(4, pmr); }
+  var rw = new B.Msg(); rw.setBytes(1, ser);
+  if (d.isWeapon) { rw.setInt(2, 0); rw.setInt(3, 1); pmr.addSub(4, rw); } // PackedWeaponRewards: quickslot=0, mark=1 (matches existing Backpack weapon convention)
+  else { rw.setInt(2, 1); rw.setInt(3, 0); rw.setInt(4, 1); pmr.addSub(5, rw); } // PackedItemRewards: quantity=1, equipped=0, mark=1 (matches existing Backpack item convention)
+  dirty(); return d;
+}
 function copyText(t) {
   function fallback() { var ta = h('textarea', { style: 'position:fixed;opacity:0' }); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); toast('Code copied'); }
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function () { toast('Code copied'); }, fallback); else fallback();
@@ -287,6 +330,73 @@ function setOpLevel(M, lvl) {
   nm.setBytes(1, tmpl); nm.setInt(2, encoded); nm.setInt(3, 0); nm.setInt(4, 0);
   M.addSub(53, nm);
 }
+// Playthrough-completed overflow (SaveExpansion.cs id=2). Confirmed root cause of a real
+// Gibbed "reencode mismatch" / in-game "corrupted" save: BL2's own save writer NEVER stores
+// PlaythroughsCompleted (field 7) above 1 directly — any value above 1 (i.e. "has finished
+// Normal, now playing TVHM or further") has to be routed through this same fake-item hack
+// mechanism used for OP level (isOpEntry/setOpLevel above), with fields 7 and 49 themselves
+// clamped to 1/1 in the real encoding. A save with field 7 > 1 and no id=2 entry backing it
+// is a state the real game can never produce on its own, which is exactly why Gibbed's
+// reencode check (decode → extract hack fields → re-add hack fields → re-serialize → compare)
+// fails on it: on the "extract" pass nothing claims the overflow, so on "re-add" nothing
+// recreates it, and the re-serialized bytes come out different from the original.
+// Encoding: Quantity = -(2 | (extraLastPlaythroughNumber << 8)), Mark = extraPlaythroughsCompleted,
+// where extraLastPlaythroughNumber = LastPlaythroughNumber - 1, extraPlaythroughsCompleted =
+// PlaythroughsCompleted - 1 (both relative to the clamped-to-1 real fields).
+function isPlaythroughEntry(sub) { if (!sub.first(2)) return false; var raw = sub.int(2); return raw < 0 && ((-raw) & 0xFF) === 2; }
+function findPlaythroughEntry(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { var sub = M.sub(es[i]); if (isPlaythroughEntry(sub)) return sub; }
+  return null;
+}
+// Folds the hack entry back into the effective values, the way Gibbed's
+// ExtractExpansionSavedataFromUnloadableItemData does on load.
+function getPlaythroughState(M) {
+  var basePlay = M.int(7), baseLast = M.int(49, 1);
+  var sub = findPlaythroughEntry(M);
+  if (!sub) return { playthroughsCompleted: basePlay, lastPlaythroughNumber: baseLast };
+  var raw = -sub.int(2);
+  var extraLast = (raw >> 8) & 0x7FFFFF;
+  var extraPlay = sub.first(4) ? sub.int(4) : 0;
+  return { playthroughsCompleted: basePlay + extraPlay, lastPlaythroughNumber: baseLast + extraLast };
+}
+function setPlaythroughState(M, playthroughsCompleted, lastPlaythroughNumber) {
+  playthroughsCompleted = Math.max(0, Math.round(playthroughsCompleted));
+  // Only clamp into the valid 1-3 range when a playthrough is actually in progress
+  // (playthroughsCompleted >= 1); a fresh/untouched save can legitimately carry
+  // LastPlaythroughNumber === 0 (confirmed against real Save0002/0003, which have never
+  // been touched by this field and store exactly 0, not 1) — forcing that up to 1 on every
+  // call would silently mutate an untouched field whenever the OTHER row (Playthroughs
+  // completed) is edited and passes this field's current value straight through.
+  lastPlaythroughNumber = Math.round(lastPlaythroughNumber);
+  if (playthroughsCompleted >= 1) lastPlaythroughNumber = Math.max(1, Math.min(3, lastPlaythroughNumber));
+  else lastPlaythroughNumber = Math.max(0, Math.min(3, lastPlaythroughNumber));
+  var sub = findPlaythroughEntry(M);
+  if (playthroughsCompleted > 1 && lastPlaythroughNumber >= 1) {
+    var extraLast = Math.max(0, Math.min(lastPlaythroughNumber - 1, 0x7FFFFF));
+    var extraPlay = playthroughsCompleted - 1;
+    var encoded = -((2) | (extraLast << 8));
+    if (sub) {
+      sub.setInt(2, encoded); sub.setInt(4, extraPlay);
+    } else {
+      var nm = new B.Msg(), tmpl = new Uint8Array(40);
+      [7, 0, 0, 0, 0, 57, 42, 255].forEach(function (b, i) { tmpl[i] = b; });
+      nm.setBytes(1, tmpl); nm.setInt(2, encoded); nm.setInt(3, 0); nm.setInt(4, extraPlay);
+      M.addSub(53, nm);
+    }
+    M.setInt(7, 1); M.setInt(49, 1);
+  } else {
+    if (sub) { var raw2 = findPlaythroughEntryRaw(M); if (raw2) M.remove(raw2); }
+    M.setInt(7, playthroughsCompleted); M.setInt(49, lastPlaythroughNumber);
+  }
+}
+// Msg.remove() takes the raw top-level entry object (the one in M.entries), not the parsed
+// sub-message returned by M.sub(e) — this re-walks the raw entries to find and remove it.
+function findPlaythroughEntryRaw(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { if (isPlaythroughEntry(M.sub(es[i]))) return es[i]; }
+  return null;
+}
 function viewSave() {
   var c = h('div'), M = S.save.msg;
   var cls = M.str(1), lvl = M.int(2), xp = M.int(3);
@@ -295,8 +405,22 @@ function viewSave() {
   cc.appendChild(numRow('Level (1–80)', lvl, function (v) { v = Math.max(1, Math.min(80, Math.round(v))); M.setInt(2, v); M.setInt(3, xpFor(v)); dirty(); render(); toast('Level ' + v + ' (XP set to match)'); }, { min: 1, max: 80 }));
   cc.appendChild(numRow('Experience points', xp, function (v) { v = Math.max(0, Math.round(v)); M.setInt(3, v); M.setInt(2, levelFor(v)); dirty(); render(); }));
   cc.appendChild(numRow('Unspent skill points', M.int(4), function (v) { M.setInt(4, Math.max(0, Math.round(v))); dirty(); }));
-  cc.appendChild(numRow('Playthroughs completed', M.int(7), function (v) { M.setInt(7, Math.max(0, Math.round(v))); dirty(); }));
-  cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM)', M.int(49, 1), function (v) { M.setInt(49, Math.max(1, Math.min(3, Math.round(v)))); dirty(); }));
+  (function () {
+    // Both rows route through setPlaythroughState so a PlaythroughsCompleted/LastPlaythroughNumber
+    // combination above 1 is always encoded via the real hack-item mechanism (see
+    // setPlaythroughState above) instead of being written directly to fields 7/49 — writing
+    // them directly is what broke Save0001.sav (confirmed against Gibbed's SaveExpansion.cs:
+    // the real save format can never produce PlaythroughsCompleted > 1 without this entry).
+    var pts = getPlaythroughState(M);
+    cc.appendChild(numRow('Playthroughs completed', pts.playthroughsCompleted, function (v) {
+      var st = getPlaythroughState(M);
+      setPlaythroughState(M, v, st.lastPlaythroughNumber); dirty(); render();
+    }));
+    cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM)', pts.lastPlaythroughNumber, function (v) {
+      var st = getPlaythroughState(M);
+      setPlaythroughState(M, st.playthroughsCompleted, v); dirty(); render();
+    }, { min: 1, max: 3 }));
+  })();
   cc.appendChild(numRow('Overpower level (0–10)', getOpLevel(M), function (v) { setOpLevel(M, v); dirty(); render(); toast('OP level set to ' + Math.max(0, Math.min(10, Math.round(v)))); }, { min: 0, max: 10 }));
   cc.appendChild(h('div', { class: 'mu', style: 'margin:2px 0 6px', text: 'Scaling sets every gun/item to character level + OP level (e.g. level 1 + OP 10 → items at level 11), matching how OP levels work in-game. Requires UVHM to already be unlocked for the game to honor it.' }));
   cc.appendChild(h('button', { class: 'b s sm', text: 'Scale all guns/items to OP level', onclick: function () {
@@ -562,8 +686,17 @@ function curBal() { var t = curTypeObj(); if (!t) return null; for (var i = 0; i
 function slotList(slot) { // names allowed for this slot
   var t = curTypeObj(), bl = curBal(), P = BB().P;
   if (!BS.legit) {
-    var want = slot, pe = BS.kind === 'w' ? D.wParts : D.iParts, out = [];
-    Object.keys(pe).forEach(function (k) { if (String(pe[k][2]).toLowerCase() === want) out.push(k); });
+    // Hybrid/"black rarity" mode: a part tagged as a barrel is allowed into EVERY slot (sight,
+    // stock, accessory, elemental, etc), not just the Barrel slot itself — this is the classic
+    // black-rarity/hybrid trick the user described ("a barrel in literally any and every slot"),
+    // confirmed against this toolkit's own part-tag data (D.wParts[k][2] === 'barrel', 203 real
+    // weapon parts carry that tag). Every other slot still also offers its own natively-tagged
+    // parts as before; this only ADDS barrel parts as extra options, it never removes any.
+    var want = slot, pe = BS.kind === 'w' ? D.wParts : D.iParts, out = [], seen = {};
+    Object.keys(pe).forEach(function (k) {
+      var ownSlot = String(pe[k][2]).toLowerCase();
+      if ((ownSlot === want || ownSlot === 'barrel') && !seen[k]) { seen[k] = true; out.push(k); }
+    });
     return out.sort();
   }
   var idx = bl && bl[2][slot] ? bl[2][slot] : (t && t.l[slot] || []);
@@ -742,11 +875,16 @@ var BR_DB = [
 function viewBlackRarity() {
   var c = h('div');
   c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'Black Rarity Gun Generator' }),
-    h('div', { class: 'mu', text: 'Every one of the ' + BR_DB.length + ' entries below is a real Legendary or Seraph weapon (every one this toolkit has verified data for) rebuilt with an off-brand barrel — the classic "black rarity" hybrid trick. Pick a level and where to deliver it, then Build. Mismatched parts can make a gun unstable in-game; back up your save first.' })));
+    h('div', { class: 'mu', text: 'Every one of the ' + BR_DB.length + ' entries below is a real Legendary or Seraph weapon (every one this toolkit has verified data for) rebuilt with an off-brand barrel — the classic "black rarity"/hybrid trick: a barrel from outside the weapon\'s own part pool. Pick a level and where to deliver it, then Build. Mismatched parts can make a gun unstable in-game; back up your save first.' })));
   var lvl = { v: 50 };
   var lvlInput = h('input', { type: 'number', min: 1, max: 127, value: lvl.v, style: 'width:80px' });
   lvlInput.addEventListener('change', function () { lvl.v = Math.max(1, Math.min(127, Math.round(Number(lvlInput.value)) || 50)); });
   c.appendChild(h('div', { class: 'card sbar' }, h('div', { class: 'row' }, h('label', { text: 'Level for every build' }), lvlInput)));
+
+  // Mission-reward delivery needs a mission to hang the reward off of. Rather than guess/
+  // hardcode one, pull the player's own COMPLETED missions straight out of this save (field
+  // 18 → MissionData → status===4) — real data from this exact file, never invented.
+  var completedMissions = (S.kind === 'save') ? getCompletedMissions(S.save.msg) : [];
   var cats = {}; BR_DB.forEach(function (e) { (cats[e.cat] = cats[e.cat] || []).push(e); });
   var order = ['Pistols', 'SMGs', 'Shotguns', 'Assault Rifles', 'Sniper Rifles', 'Launchers'];
   order.concat(Object.keys(cats).filter(function (k) { return order.indexOf(k) < 0; })).forEach(function (cat) {
@@ -756,19 +894,35 @@ function viewBlackRarity() {
       var row = h('div', { class: 'item' }, h('div', { class: 't' }, entry.name, ' ', h('span', { class: 'pill ' + entry.baseRarity, text: entry.baseRarity })));
       var out = h('div', { class: 'mu' });
       var dest = h('select', null,
-        h('option', { value: 'pack', text: 'Backpack (PC)' }),
-        h('option', { value: 'bank', text: 'Reward item — Bank (console-safe)' }));
-      dest.value = (S.platform && S.platform !== 'pc') ? 'bank' : 'pack';
-      var btns = h('div', { class: 'row' }, h('label', { text: 'Deliver to' }), dest,
+        h('option', { value: 'reward', text: 'Mission reward (real, console-safe)' }),
+        h('option', { value: 'pack', text: 'Backpack' }),
+        h('option', { value: 'bank', text: 'Bank' }));
+      dest.value = completedMissions.length ? 'reward' : ((S.platform && S.platform !== 'PC') ? 'bank' : 'pack');
+      var missionSel = h('select', { style: completedMissions.length ? '' : 'display:none' });
+      completedMissions.forEach(function (m) { missionSel.appendChild(h('option', { value: String(m.ptIndex) + '\u0000' + m.name, text: m.name + ' (PT ' + (m.ptIndex + 1) + ')' })); });
+      function syncMissionVisibility() { missionSel.style.display = (dest.value === 'reward') ? '' : 'none'; }
+      dest.addEventListener('change', syncMissionVisibility); syncMissionVisibility();
+      var btns = h('div', { class: 'row' }, h('label', { text: 'Deliver as' }), dest, missionSel,
         h('button', { class: 'b s', text: 'Build', onclick: function () {
           try {
             var ser = gunSerial(entry.rc, lvl.v, 0), code = codeOf(ser);
             out.textContent = '';
             var ta = h('textarea', { rows: 2, readonly: 'readonly', style: 'width:100%;margin:6px 0' }); ta.value = code; out.appendChild(ta);
             var abtns = h('div', { class: 'row' });
-            abtns.appendChild(h('button', { class: 'b', text: dest.value === 'bank' ? 'Add as reward item (bank)' : 'Add to backpack', onclick: function () {
+            var addLabel = dest.value === 'reward' ? 'Add as mission reward' : (dest.value === 'bank' ? 'Add to bank' : 'Add to backpack');
+            abtns.appendChild(h('button', { class: 'b', text: addLabel, onclick: function () {
               if (S.kind !== 'save') { toast('Open a save on the Files tab first'); return; }
-              try { addSerial(ser, dest.value); toast('Added ' + entry.name + ' (level ' + lvl.v + ')' + (dest.value === 'bank' ? ' to the bank' : ' to the backpack')); } catch (e) { toast('Could not add: ' + e.message, 5000); }
+              try {
+                if (dest.value === 'reward') {
+                  if (!missionSel.value) { toast('No completed mission found in this save to attach the reward to — pick Backpack or Bank instead.', 5000); return; }
+                  var parts = missionSel.value.split('\u0000'), ptIndex = Number(parts[0]), missionName = parts[1];
+                  addMissionRewardItem(ser, ptIndex, missionName);
+                  toast('Added ' + entry.name + ' (level ' + lvl.v + ') as a pending reward for "' + missionName + '"');
+                } else {
+                  addSerial(ser, dest.value);
+                  toast('Added ' + entry.name + ' (level ' + lvl.v + ')' + (dest.value === 'bank' ? ' to the bank' : ' to the backpack'));
+                }
+              } catch (e) { toast('Could not add: ' + e.message, 5000); }
             } }));
             abtns.appendChild(h('button', { class: 'b s', text: 'Copy code', onclick: function () { copyText(code); } }));
             out.appendChild(abtns);
@@ -780,8 +934,9 @@ function viewBlackRarity() {
     c.appendChild(card);
   });
   c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'About the delivery choice' }),
-    h('div', { class: 'mu', text: '"Backpack" puts the item straight into your weapon backpack slots — fine on PC.' }),
-    h('div', { class: 'mu warn', text: '"Reward item" stores it in the bank instead. This save format, as this toolkit decodes it, has no field for a scripted mission reward — missions only store name/status/level, not a reward item — so there is no honest way to literally hand these out as a quest reward. Bank storage is offered as the safer console delivery path instead (it draws less attention from in-game/profile sanity checks than a backpack item that suddenly appears), but it is not literally a mission reward, and this won\'t claim it is. A real PS4 save with a modded mission-reward item would let this be scanned and a true reward-item path added instead of approximated.' })));
+    h('div', { class: 'mu', text: '"Mission reward" writes the gun into this save\'s own MissionPlaythroughData → PendingMissionRewards → PackedWeaponRewards field (confirmed against Gibbed\'s real Borderlands2.ProtoBufFormats source) — the same mechanism the game itself uses to hand out quest-reward weapons, attached to one of your own already-completed missions. This is how Black Rarity/hybrid guns actually load correctly on console, per the real reward-item path rather than an approximation.' }),
+    h('div', { class: 'mu', text: '"Backpack" puts the item straight into your weapon backpack slots — fine on PC, and "Bank" stores it in the shared bank instead; either works on PC but is not the real reward-item mechanism, so prefer "Mission reward" for console.' }),
+    (completedMissions.length ? null : h('div', { class: 'mu warn', text: 'No completed mission was found in the currently open save, so "Mission reward" has nothing to attach to yet — open a save with at least one finished mission, or use Backpack/Bank instead.' }))));
   return c;
 }
 
