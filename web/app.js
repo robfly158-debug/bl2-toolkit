@@ -75,7 +75,14 @@ function saveBytes(name, bytes) {
   var a = h('a', { href: URL.createObjectURL(new Blob([bytes])), download: name }); document.body.appendChild(a); a.click(); a.remove();
 }
 function buildOutput() {
-  if (S.kind === 'save') return B.wrapSave(B.pbSer(S.save.msg), S.platform);
+  if (S.kind === 'save') {
+    var M = S.save.msg;
+    if (M.int(7) > 1 || findPlaythroughEntry(M)) {
+      var pts = getPlaythroughState(M);
+      setPlaythroughState(M, pts.playthroughsCompleted, pts.lastPlaythroughNumber);
+    }
+    return B.wrapSave(B.pbSer(M), S.platform);
+  }
   var ents = S.prof.entries, data = B.serializeProfile(ents);
   if (data.length > 9000) throw new Error('Profile would be ' + data.length + ' bytes decompressed — the game treats >9000 as corrupt. Remove some data.');
   return B.wrapProfile(data);
@@ -293,6 +300,13 @@ function viewProfile() {
 
 /* ---------- Save tab ---------- */
 var SAVE_FIELDS = { class: 1, level: 2, xp: 3, skill: 4, cur: 6, play: 7, items: 53, weapons: 54, bank: 41, ammo: 11, slots: 13, maxbank: 56, lastpt: 49 };
+var PS4_AMMO_AMOUNT_LIMIT = 100000000, PS4_AMMO_CAPACITY_LEVEL_LIMIT = 6;
+function clampAmmoInput(value, max, integer) {
+  var n = Number(value);
+  if (!isFinite(n)) n = 0;
+  n = Math.max(0, Math.min(max, n));
+  return integer ? Math.round(n) : n;
+}
 function itemsOf(field) { return S.save.msg.all(field); }
 // Overpower (OP) level is stored as a fake "item" entry in field 53: field 1 is a
 // fixed zeroed placeholder serial, field 2 holds -((level << 8) | 4) so it can be
@@ -361,7 +375,7 @@ function getPlaythroughState(M) {
   return { playthroughsCompleted: basePlay + extraPlay, lastPlaythroughNumber: baseLast + extraLast };
 }
 function setPlaythroughState(M, playthroughsCompleted, lastPlaythroughNumber) {
-  playthroughsCompleted = Math.max(0, Math.round(playthroughsCompleted));
+  playthroughsCompleted = Math.max(0, Math.min(3, Math.round(playthroughsCompleted)));
   // Only clamp into the valid 1-3 range when a playthrough is actually in progress
   // (playthroughsCompleted >= 1); a fresh/untouched save can legitimately carry
   // LastPlaythroughNumber === 0 (confirmed against real Save0002/0003, which have never
@@ -377,14 +391,16 @@ function setPlaythroughState(M, playthroughsCompleted, lastPlaythroughNumber) {
     var extraPlay = playthroughsCompleted - 1;
     var encoded = -((2) | (extraLast << 8));
     if (sub) {
-      sub.setInt(2, encoded); sub.setInt(4, extraPlay);
+      sub.setInt(2, encoded); sub.setInt(3, 0); sub.setInt(4, extraPlay);
     } else {
       var nm = new B.Msg(), tmpl = new Uint8Array(40);
       [7, 0, 0, 0, 0, 57, 42, 255].forEach(function (b, i) { tmpl[i] = b; });
       nm.setBytes(1, tmpl); nm.setInt(2, encoded); nm.setInt(3, 0); nm.setInt(4, extraPlay);
-      M.addSub(53, nm);
+      sub = M.addSub(53, nm).sub;
     }
     M.setInt(7, 1); M.setInt(49, 1);
+    sub.entries.sort(function (a, b) { return a.n - b.n; });
+    M.entries.sort(function (a, b) { return a.n - b.n; });
   } else {
     if (sub) { var raw2 = findPlaythroughEntryRaw(M); if (raw2) M.remove(raw2); }
     M.setInt(7, playthroughsCompleted); M.setInt(49, lastPlaythroughNumber);
@@ -415,7 +431,7 @@ function viewSave() {
     cc.appendChild(numRow('Playthroughs completed', pts.playthroughsCompleted, function (v) {
       var st = getPlaythroughState(M);
       setPlaythroughState(M, v, st.lastPlaythroughNumber); dirty(); render();
-    }));
+    }, { min: 0, max: 3 }));
     cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM)', pts.lastPlaythroughNumber, function (v) {
       var st = getPlaythroughState(M);
       setPlaythroughState(M, st.playthroughsCompleted, v); dirty(); render();
@@ -448,16 +464,27 @@ function viewSave() {
   // ammo
   var ammo = M.all(11);
   if (ammo.length) {
-    var ac = h('div', { class: 'card' }, h('h2', { text: 'Ammo & upgrades (SDUs)' }), h('div', { class: 'mu', text: 'Amount is current ammo; the second number is this pool\'s own max-capacity level, stored directly in the save (independent bookkeeping from the Black Market SDU purchase counts below).' }));
+    var ps4AmmoLimits = S.platform === 'PS4';
+    var ammoHint = 'Amount is current ammo; the second number is this pool\'s own max-capacity level, stored directly in the save (independent bookkeeping from the Black Market SDU purchase counts below).';
+    if (ps4AmmoLimits) ammoHint += ' PS4 editable limits: 100,000,000 ammo and capacity level 6, based on the provided save; Max buttons are unchanged.';
+    var ac = h('div', { class: 'card' }, h('h2', { text: 'Ammo & upgrades (SDUs)' }), h('div', { class: 'mu', text: ammoHint }));
     ac.appendChild(h('button', { class: 'b s sm', text: 'Max all ammo pools', onclick: function () {
       ammo.forEach(function (e) { var r = M.sub(e); r.setFloat(3, 1100000000); r.setInt(4, 50); });
       dirty(); render(); toast('All ammo pools set to ~1.1e9 (typical "infinite ammo" range)');
     } }));
     ammo.forEach(function (e) {
       var r = M.sub(e), nm = tail(r.str(1)).replace(/^Ammo_|^Res_/, '').replace(/_/g, ' ');
-      var ai = h('input', { type: 'number', value: Math.round(r.float(3)) }), ui = h('input', { type: 'number', value: r.int(4), style: 'width:60px' });
-      ai.addEventListener('change', function () { r.setFloat(3, Math.max(0, Number(ai.value))); dirty(); });
-      ui.addEventListener('change', function () { r.setInt(4, Math.max(0, Math.round(Number(ui.value)))); dirty(); });
+      var aiAttrs = { type: 'number', value: Math.round(r.float(3)) }, uiAttrs = { type: 'number', value: r.int(4), style: 'width:60px' };
+      if (ps4AmmoLimits) { aiAttrs.min = 0; aiAttrs.max = PS4_AMMO_AMOUNT_LIMIT; uiAttrs.min = 0; uiAttrs.max = PS4_AMMO_CAPACITY_LEVEL_LIMIT; }
+      var ai = h('input', aiAttrs), ui = h('input', uiAttrs);
+      ai.addEventListener('change', function () {
+        var amount = clampAmmoInput(ai.value, ps4AmmoLimits ? PS4_AMMO_AMOUNT_LIMIT : Infinity, false);
+        ai.value = amount; r.setFloat(3, amount); dirty();
+      });
+      ui.addEventListener('change', function () {
+        var capacity = clampAmmoInput(ui.value, ps4AmmoLimits ? PS4_AMMO_CAPACITY_LEVEL_LIMIT : Infinity, true);
+        ui.value = capacity; r.setInt(4, capacity); dirty();
+      });
       var maxBtn = h('button', { class: 'b s sm', text: 'Max', onclick: function () { ai.value = 1100000000; ui.value = 50; r.setFloat(3, 1100000000); r.setInt(4, 50); dirty(); toast(nm + ' maxed'); } });
       ac.appendChild(h('div', { class: 'row' }, h('label', { text: nm }), ai, h('span', { class: 'mu', text: 'lvl' }), ui, maxBtn));
     });
