@@ -375,16 +375,25 @@ function getPlaythroughState(M) {
   return { playthroughsCompleted: basePlay + extraPlay, lastPlaythroughNumber: baseLast + extraLast };
 }
 function setPlaythroughState(M, playthroughsCompleted, lastPlaythroughNumber) {
-  playthroughsCompleted = Math.max(0, Math.min(3, Math.round(playthroughsCompleted)));
-  // Only clamp into the valid 1-3 range when a playthrough is actually in progress
+  // Gibbed's real SaveExpansion.cs (AddExpansionSavedataToUnloadableItemData) places NO cap of
+  // 3 on either value — the only bound in the real encode path is
+  // `LastPlaythroughNumber >= 1 && LastPlaythroughNumber <= 0x800000` (its 23-bit storage width),
+  // and PlaythroughsCompleted is just a .NET byte. A hard clamp to 3 was an incorrect assumption
+  // (vanilla ships only Normal/TVHM/UVHM) — in practice 4 is a real, intentionally out-of-range
+  // value the modding community uses for a "moddable" virtual playthrough slot (no vanilla
+  // GameStage/region data is assigned to it, so a save/XP-lobby tool can freely assign custom
+  // GameStage/region data under it to spawn custom-level enemies). Clamp to that practical
+  // ceiling rather than the stricter, factually wrong 3.
+  playthroughsCompleted = Math.max(0, Math.min(4, Math.round(playthroughsCompleted)));
+  // Only clamp into the valid 1-4 range when a playthrough is actually in progress
   // (playthroughsCompleted >= 1); a fresh/untouched save can legitimately carry
   // LastPlaythroughNumber === 0 (confirmed against real Save0002/0003, which have never
   // been touched by this field and store exactly 0, not 1) — forcing that up to 1 on every
   // call would silently mutate an untouched field whenever the OTHER row (Playthroughs
   // completed) is edited and passes this field's current value straight through.
   lastPlaythroughNumber = Math.round(lastPlaythroughNumber);
-  if (playthroughsCompleted >= 1) lastPlaythroughNumber = Math.max(1, Math.min(3, lastPlaythroughNumber));
-  else lastPlaythroughNumber = Math.max(0, Math.min(3, lastPlaythroughNumber));
+  if (playthroughsCompleted >= 1) lastPlaythroughNumber = Math.max(1, Math.min(4, lastPlaythroughNumber));
+  else lastPlaythroughNumber = Math.max(0, Math.min(4, lastPlaythroughNumber));
   var sub = findPlaythroughEntry(M);
   if (playthroughsCompleted > 1 && lastPlaythroughNumber >= 1) {
     var extraLast = Math.max(0, Math.min(lastPlaythroughNumber - 1, 0x7FFFFF));
@@ -431,11 +440,11 @@ function viewSave() {
     cc.appendChild(numRow('Playthroughs completed', pts.playthroughsCompleted, function (v) {
       var st = getPlaythroughState(M);
       setPlaythroughState(M, v, st.lastPlaythroughNumber); dirty(); render();
-    }, { min: 0, max: 3 }));
-    cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM)', pts.lastPlaythroughNumber, function (v) {
+    }, { min: 0, max: 4 }));
+    cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM, 4=custom/XP-lobby)', pts.lastPlaythroughNumber, function (v) {
       var st = getPlaythroughState(M);
       setPlaythroughState(M, st.playthroughsCompleted, v); dirty(); render();
-    }, { min: 1, max: 3 }));
+    }, { min: 1, max: 4 }));
   })();
   cc.appendChild(numRow('Overpower level (0–10)', getOpLevel(M), function (v) { setOpLevel(M, v); dirty(); render(); toast('OP level set to ' + Math.max(0, Math.min(10, Math.round(v)))); }, { min: 0, max: 10 }));
   cc.appendChild(h('div', { class: 'mu', style: 'margin:2px 0 6px', text: 'Scaling sets every gun/item to character level + OP level (e.g. level 1 + OP 10 → items at level 11), matching how OP levels work in-game. Requires UVHM to already be unlocked for the game to honor it.' }));
