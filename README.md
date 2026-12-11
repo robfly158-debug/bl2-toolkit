@@ -73,7 +73,9 @@ The Save tab now also has:
 - **Ammo pools** — each pool has its current amount and its own stored
   max-capacity level (independent bookkeeping from the Black Market SDU
   purchase counts). "Max" buttons set amount to ~1.1e9, in the range real
-  heavily-modded "infinite ammo" saves use.
+  heavily-modded "infinite ammo" saves use. On PS4, editable ammo amounts and
+  capacity levels are limited to 100,000,000 and 6, respectively, based on a
+  decrypted PS4 save sample; these input limits do not change the "Max" buttons.
 - **Black Market SDUs** (field 36, fully verified packed-varint structure) —
   editable with no artificial cap. Vanilla in-game cap is 6 per weapon type;
   setting higher is a known way to push max ammo far beyond normal. A

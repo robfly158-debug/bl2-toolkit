@@ -2,6 +2,11 @@
 (function () {
 'use strict';
 var B = window.BL2, D = window.BL2DATA, ALM = D.ALM;
+// Real Gibbed data dumps (Resources/Dumps/*.json from Gibbed.Borderlands2.GameInfo) not already
+// covered by data.js/guns.js/builder.js: missions, player class archetypes, fast-travel station
+// display names, DLC package/content listings, and developer-perk button-chain cheats. Guarded
+// with || {} so the app still works if this file is ever missing.
+var GB = window.BL2GIBBED || {};
 var $ = function (s, r) { return (r || document).querySelector(s); };
 function h(tag, attrs) {
   var e = document.createElement(tag);
@@ -75,7 +80,14 @@ function saveBytes(name, bytes) {
   var a = h('a', { href: URL.createObjectURL(new Blob([bytes])), download: name }); document.body.appendChild(a); a.click(); a.remove();
 }
 function buildOutput() {
-  if (S.kind === 'save') return B.wrapSave(B.pbSer(S.save.msg), S.platform);
+  if (S.kind === 'save') {
+    var M = S.save.msg;
+    if (M.int(7) > 1 || findPlaythroughEntry(M)) {
+      var pts = getPlaythroughState(M);
+      setPlaythroughState(M, pts.playthroughsCompleted, pts.lastPlaythroughNumber);
+    }
+    return B.wrapSave(B.pbSer(M), S.platform);
+  }
   var ents = S.prof.entries, data = B.serializeProfile(ents);
   if (data.length > 9000) throw new Error('Profile would be ' + data.length + ' bytes decompressed — the game treats >9000 as corrupt. Remove some data.');
   return B.wrapProfile(data);
@@ -153,6 +165,49 @@ function addSerial(serial, where) {
   else if (d.isWeapon) { field = 54; nm.setBytes(1, ser); nm.setInt(2, 0); nm.setInt(3, 1); }
   else { field = 53; nm.setBytes(1, ser); nm.setInt(2, 1); nm.setInt(3, 0); nm.setInt(4, 1); }
   M.addSub(field, nm); dirty(); return d;
+}
+/* ---------- real mission-reward-item delivery (field 18 = MissionPlaythroughData) ----------
+ * Confirmed from Gibbed's real ProtoBufFormats source this session (MissionPlaythroughData.cs,
+ * PendingMissionRewards.cs, PackedItemDataOptional.cs, PackedWeaponDataOptional.cs) and
+ * cross-checked against this toolkit's own SAVE_STRUCTURE field map for field 18:
+ *   WillowTwoPlayerSaveGame field 18 = repeated MissionPlaythroughData
+ *   MissionPlaythroughData: 1=PlayThroughNumber(int?) 2=ActiveMission(str) 3=MissionData(repeated)
+ *                            4=PendingMissionRewards(repeated)  5=FilteredMissions(repeated str)
+ *   PendingMissionRewards: 1=Mission(str,required) 4=PackedWeaponRewards(repeated) 5=PackedItemRewards(repeated)
+ *   PackedItemDataOptional / PackedWeaponDataOptional: 1=InventorySerialNumber(bytes) same shape
+ *     as the regular PackedItemData/PackedWeaponData this toolkit already writes for Backpack/Bank.
+ * This is how Black Rarity/hybrid guns actually have to load on console per the user's own
+ * report: as a real pending mission-reward item, not a Bank entry. The reward is attached to a
+ * mission the player has ALREADY completed in THEIR OWN save (status 4, read straight out of
+ * field 18 → field 3 → field 2, never a guessed/hardcoded mission id) — the Mission string is
+ * only a pointer PendingMissionRewards hangs off, it does not need to be currently active.
+ */
+function getCompletedMissions(M) {
+  var out = [], seen = {};
+  M.all(18).forEach(function (e, ptIndex) {
+    var pt = M.sub(e);
+    pt.all(3).forEach(function (me) {
+      var msub = pt.sub(me);
+      var name = msub.str(1), status = msub.first(2) ? msub.int(2) : null;
+      if (name && status === 4 && !seen[name]) { seen[name] = true; out.push({ ptIndex: ptIndex, name: name }); }
+    });
+  });
+  return out;
+}
+function addMissionRewardItem(serial, ptIndex, missionName) {
+  var M = S.save.msg, uid = (Math.random() * 0x7fffffff) >>> 0, d = B.decodeSerial(serial, ALM); d.uniqueId = uid;
+  var ser = B.encodeSerial(d, ALM);
+  var ptEntries = M.all(18);
+  if (!ptEntries[ptIndex]) throw new Error('no MissionPlaythroughData at index ' + ptIndex);
+  var pt = M.sub(ptEntries[ptIndex]);
+  // Find (or create) the PendingMissionRewards batch already attached to this mission.
+  var pmrEntries = pt.all(4), pmr = null;
+  for (var i = 0; i < pmrEntries.length; i++) { var sub = pt.sub(pmrEntries[i]); if (sub.str(1) === missionName) { pmr = sub; break; } }
+  if (!pmr) { pmr = new B.Msg(); pmr.setStr(1, missionName); pt.addSub(4, pmr); }
+  var rw = new B.Msg(); rw.setBytes(1, ser);
+  if (d.isWeapon) { rw.setInt(2, 0); rw.setInt(3, 1); pmr.addSub(4, rw); } // PackedWeaponRewards: quickslot=0, mark=1 (matches existing Backpack weapon convention)
+  else { rw.setInt(2, 1); rw.setInt(3, 0); rw.setInt(4, 1); pmr.addSub(5, rw); } // PackedItemRewards: quantity=1, equipped=0, mark=1 (matches existing Backpack item convention)
+  dirty(); return d;
 }
 function copyText(t) {
   function fallback() { var ta = h('textarea', { style: 'position:fixed;opacity:0' }); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); toast('Code copied'); }
@@ -250,6 +305,13 @@ function viewProfile() {
 
 /* ---------- Save tab ---------- */
 var SAVE_FIELDS = { class: 1, level: 2, xp: 3, skill: 4, cur: 6, play: 7, items: 53, weapons: 54, bank: 41, ammo: 11, slots: 13, maxbank: 56, lastpt: 49 };
+var PS4_AMMO_AMOUNT_LIMIT = 100000000, PS4_AMMO_CAPACITY_LEVEL_LIMIT = 6;
+function clampAmmoInput(value, max, integer) {
+  var n = Number(value);
+  if (!isFinite(n)) n = 0;
+  n = Math.max(0, Math.min(max, n));
+  return integer ? Math.round(n) : n;
+}
 function itemsOf(field) { return S.save.msg.all(field); }
 // Overpower (OP) level is stored as a fake "item" entry in field 53: field 1 is a
 // fixed zeroed placeholder serial, field 2 holds -((level << 8) | 4) so it can be
@@ -287,16 +349,169 @@ function setOpLevel(M, lvl) {
   nm.setBytes(1, tmpl); nm.setInt(2, encoded); nm.setInt(3, 0); nm.setInt(4, 0);
   M.addSub(53, nm);
 }
+// Playthrough-completed overflow (SaveExpansion.cs id=2). Confirmed root cause of a real
+// Gibbed "reencode mismatch" / in-game "corrupted" save: BL2's own save writer NEVER stores
+// PlaythroughsCompleted (field 7) above 1 directly — any value above 1 (i.e. "has finished
+// Normal, now playing TVHM or further") has to be routed through this same fake-item hack
+// mechanism used for OP level (isOpEntry/setOpLevel above), with fields 7 and 49 themselves
+// clamped to 1/1 in the real encoding. A save with field 7 > 1 and no id=2 entry backing it
+// is a state the real game can never produce on its own, which is exactly why Gibbed's
+// reencode check (decode → extract hack fields → re-add hack fields → re-serialize → compare)
+// fails on it: on the "extract" pass nothing claims the overflow, so on "re-add" nothing
+// recreates it, and the re-serialized bytes come out different from the original.
+// Encoding: Quantity = -(2 | (extraLastPlaythroughNumber << 8)), Mark = extraPlaythroughsCompleted,
+// where extraLastPlaythroughNumber = LastPlaythroughNumber - 1, extraPlaythroughsCompleted =
+// PlaythroughsCompleted - 1 (both relative to the clamped-to-1 real fields).
+function isPlaythroughEntry(sub) { if (!sub.first(2)) return false; var raw = sub.int(2); return raw < 0 && ((-raw) & 0xFF) === 2; }
+function findPlaythroughEntry(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { var sub = M.sub(es[i]); if (isPlaythroughEntry(sub)) return sub; }
+  return null;
+}
+// Folds the hack entry back into the effective values, the way Gibbed's
+// ExtractExpansionSavedataFromUnloadableItemData does on load.
+function getPlaythroughState(M) {
+  var basePlay = M.int(7), baseLast = M.int(49, 1);
+  var sub = findPlaythroughEntry(M);
+  if (!sub) return { playthroughsCompleted: basePlay, lastPlaythroughNumber: baseLast };
+  var raw = -sub.int(2);
+  var extraLast = (raw >> 8) & 0x7FFFFF;
+  var extraPlay = sub.first(4) ? sub.int(4) : 0;
+  return { playthroughsCompleted: basePlay + extraPlay, lastPlaythroughNumber: baseLast + extraLast };
+}
+function setPlaythroughState(M, playthroughsCompleted, lastPlaythroughNumber) {
+  // Gibbed's real SaveExpansion.cs (AddExpansionSavedataToUnloadableItemData) places NO cap of
+  // 3 on either value — the only bound in the real encode path is
+  // `LastPlaythroughNumber >= 1 && LastPlaythroughNumber <= 0x800000` (its 23-bit storage width),
+  // and PlaythroughsCompleted is just a .NET byte. A hard clamp to 3 was an incorrect assumption
+  // (vanilla ships only Normal/TVHM/UVHM) — in practice 4 is a real, intentionally out-of-range
+  // value the modding community uses for a "moddable" virtual playthrough slot (no vanilla
+  // GameStage/region data is assigned to it, so a save/XP-lobby tool can freely assign custom
+  // GameStage/region data under it to spawn custom-level enemies). Clamp to that practical
+  // ceiling rather than the stricter, factually wrong 3.
+  playthroughsCompleted = Math.max(0, Math.min(4, Math.round(playthroughsCompleted)));
+  // Only clamp into the valid 1-4 range when a playthrough is actually in progress
+  // (playthroughsCompleted >= 1); a fresh/untouched save can legitimately carry
+  // LastPlaythroughNumber === 0 (confirmed against real Save0002/0003, which have never
+  // been touched by this field and store exactly 0, not 1) — forcing that up to 1 on every
+  // call would silently mutate an untouched field whenever the OTHER row (Playthroughs
+  // completed) is edited and passes this field's current value straight through.
+  lastPlaythroughNumber = Math.round(lastPlaythroughNumber);
+  if (playthroughsCompleted >= 1) lastPlaythroughNumber = Math.max(1, Math.min(4, lastPlaythroughNumber));
+  else lastPlaythroughNumber = Math.max(0, Math.min(4, lastPlaythroughNumber));
+  var sub = findPlaythroughEntry(M);
+  if (playthroughsCompleted > 1 && lastPlaythroughNumber >= 1) {
+    var extraLast = Math.max(0, Math.min(lastPlaythroughNumber - 1, 0x7FFFFF));
+    var extraPlay = playthroughsCompleted - 1;
+    var encoded = -((2) | (extraLast << 8));
+    if (sub) {
+      sub.setInt(2, encoded); sub.setInt(3, 0); sub.setInt(4, extraPlay);
+    } else {
+      var nm = new B.Msg(), tmpl = new Uint8Array(40);
+      [7, 0, 0, 0, 0, 57, 42, 255].forEach(function (b, i) { tmpl[i] = b; });
+      nm.setBytes(1, tmpl); nm.setInt(2, encoded); nm.setInt(3, 0); nm.setInt(4, extraPlay);
+      sub = M.addSub(53, nm).sub;
+    }
+    M.setInt(7, 1); M.setInt(49, 1);
+    sub.entries.sort(function (a, b) { return a.n - b.n; });
+    M.entries.sort(function (a, b) { return a.n - b.n; });
+  } else {
+    if (sub) { var raw2 = findPlaythroughEntryRaw(M); if (raw2) M.remove(raw2); }
+    M.setInt(7, playthroughsCompleted); M.setInt(49, lastPlaythroughNumber);
+  }
+}
+// Msg.remove() takes the raw top-level entry object (the one in M.entries), not the parsed
+// sub-message returned by M.sub(e) — this re-walks the raw entries to find and remove it.
+function findPlaythroughEntryRaw(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { if (isPlaythroughEntry(M.sub(es[i]))) return es[i]; }
+  return null;
+}
+// Eridium overflow (SaveExpansion.cs id=1) — the ONLY currency with a hack-item mechanism in the
+// real save format. Confirmed directly against a real Gibbed VerifySaves.exe run (compiled from
+// source) against a real save: CurrencyOnHand[1] (Eridium) had been written as 2147483647 with no
+// backing id=1 entry, and Gibbed's own reencode round-trip (decode → extract hacks → re-add hacks
+// → re-serialize → byte-compare) failed on exactly that field — proof the real save format can
+// never hold Eridium > 99 directly; anything above 99 MUST be split into field=99 + an id=1 hack
+// entry holding the remainder (AddExpansionSavedataToUnloadableItemData in the real source).
+// Seraph Crystals (index 2) and Torgue Tokens (index 4) have NO such id in the real source at
+// all — grepped SaveExpansion.cs in full, only ids 1-5 exist (1=Eridium, 2=playthrough overflow,
+// 3=PlayerHasPlayedInPlaythroughThree, 4=OP level, 5=last OP choice) — so those two are plain
+// direct field writes with no overflow routing needed.
+function isEridiumEntry(sub) { if (!sub.first(2)) return false; var raw = sub.int(2); return raw < 0 && ((-raw) & 0xFF) === 1; }
+function findEridiumEntry(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { var sub = M.sub(es[i]); if (isEridiumEntry(sub)) return sub; }
+  return null;
+}
+function findEridiumEntryRaw(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { if (isEridiumEntry(M.sub(es[i]))) return es[i]; }
+  return null;
+}
+// Folds the hack entry back into the effective total, mirroring Gibbed's
+// ExtractExpansionSavedataFromUnloadableItemData (id=1 branch: CurrencyOnHand[1] += value1).
+function getEridiumTotal(M) {
+  var cc2 = M.packedInts(6); while (cc2.length < 2) cc2.push(0);
+  var base = cc2[1];
+  var sub = findEridiumEntry(M);
+  if (!sub) return base;
+  var extra = ((-sub.int(2)) >> 8) & 0x7FFFFF;
+  return base + extra;
+}
+// Caps the effective total at 500 (in-game cap for non-Credits currency; anything requested above
+// it is just dropped to the cap, there's no further storage for it). Below 100 it's a plain direct
+// field write with the hack entry removed; 100-500 splits into field=99 + id=1 overflow, exactly
+// matching the real AddExpansionSavedataToUnloadableItemData(1, total-99) path.
+function setEridiumTotal(M, total) {
+  total = Math.max(0, Math.min(500, Math.round(total)));
+  var cc2 = M.packedInts(6); while (cc2.length < 2) cc2.push(0);
+  var sub = findEridiumEntry(M);
+  if (total <= 99) {
+    cc2[1] = total; M.setPackedInts(6, cc2);
+    if (sub) { var raw = findEridiumEntryRaw(M); if (raw) M.remove(raw); }
+  } else {
+    cc2[1] = 99; M.setPackedInts(6, cc2);
+    var overflow = total - 99;
+    var encoded = -(1 | (overflow << 8));
+    if (sub) {
+      sub.setInt(2, encoded); sub.setInt(3, 0); sub.setInt(4, 0);
+    } else {
+      var nm = new B.Msg(), tmpl = new Uint8Array(40);
+      [7, 0, 0, 0, 0, 57, 42, 255].forEach(function (b, i) { tmpl[i] = b; });
+      nm.setBytes(1, tmpl); nm.setInt(2, encoded); nm.setInt(3, 0); nm.setInt(4, 0);
+      sub = M.addSub(53, nm).sub;
+    }
+    sub.entries.sort(function (a, b) { return a.n - b.n; });
+  }
+  M.entries.sort(function (a, b) { return a.n - b.n; });
+}
 function viewSave() {
   var c = h('div'), M = S.save.msg;
   var cls = M.str(1), lvl = M.int(2), xp = M.int(3);
   var cur = M.packedInts(6); while (cur.length < 5) cur.push(0);
-  var cc = h('div', { class: 'card' }, h('h2', { text: CLASS_NAMES[cls] ? CLASS_NAMES[cls] + ' — character' : 'Character' }));
+  var classInfo = GB.playerClasses && GB.playerClasses[cls];
+  var headTitle = CLASS_NAMES[cls] ? CLASS_NAMES[cls] + ' — ' + (classInfo && classInfo.class ? classInfo.class : 'character') : 'Character';
+  var cc = h('div', { class: 'card' }, h('h2', { text: headTitle }));
   cc.appendChild(numRow('Level (1–80)', lvl, function (v) { v = Math.max(1, Math.min(80, Math.round(v))); M.setInt(2, v); M.setInt(3, xpFor(v)); dirty(); render(); toast('Level ' + v + ' (XP set to match)'); }, { min: 1, max: 80 }));
   cc.appendChild(numRow('Experience points', xp, function (v) { v = Math.max(0, Math.round(v)); M.setInt(3, v); M.setInt(2, levelFor(v)); dirty(); render(); }));
   cc.appendChild(numRow('Unspent skill points', M.int(4), function (v) { M.setInt(4, Math.max(0, Math.round(v))); dirty(); }));
-  cc.appendChild(numRow('Playthroughs completed', M.int(7), function (v) { M.setInt(7, Math.max(0, Math.round(v))); dirty(); }));
-  cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM)', M.int(49, 1), function (v) { M.setInt(49, Math.max(1, Math.min(3, Math.round(v)))); dirty(); }));
+  (function () {
+    // Both rows route through setPlaythroughState so a PlaythroughsCompleted/LastPlaythroughNumber
+    // combination above 1 is always encoded via the real hack-item mechanism (see
+    // setPlaythroughState above) instead of being written directly to fields 7/49 — writing
+    // them directly is what broke Save0001.sav (confirmed against Gibbed's SaveExpansion.cs:
+    // the real save format can never produce PlaythroughsCompleted > 1 without this entry).
+    var pts = getPlaythroughState(M);
+    cc.appendChild(numRow('Playthroughs completed', pts.playthroughsCompleted, function (v) {
+      var st = getPlaythroughState(M);
+      setPlaythroughState(M, v, st.lastPlaythroughNumber); dirty(); render();
+    }, { min: 0, max: 4 }));
+    cc.appendChild(numRow('Current playthrough (1=Normal, 2=TVHM, 3=UVHM, 4=custom/XP-lobby)', pts.lastPlaythroughNumber, function (v) {
+      var st = getPlaythroughState(M);
+      setPlaythroughState(M, st.playthroughsCompleted, v); dirty(); render();
+    }, { min: 1, max: 4 }));
+  })();
   cc.appendChild(numRow('Overpower level (0–10)', getOpLevel(M), function (v) { setOpLevel(M, v); dirty(); render(); toast('OP level set to ' + Math.max(0, Math.min(10, Math.round(v)))); }, { min: 0, max: 10 }));
   cc.appendChild(h('div', { class: 'mu', style: 'margin:2px 0 6px', text: 'Scaling sets every gun/item to character level + OP level (e.g. level 1 + OP 10 → items at level 11), matching how OP levels work in-game. Requires UVHM to already be unlocked for the game to honor it.' }));
   cc.appendChild(h('button', { class: 'b s sm', text: 'Scale all guns/items to OP level', onclick: function () {
@@ -305,8 +520,16 @@ function viewSave() {
   } }));
   c.appendChild(cc);
   var cu = h('div', { class: 'card' }, h('h2', { text: 'Currency' }));
-  [['Credits', 0], ['Eridium', 1], ['Seraph Crystals', 2], ['Torgue Tokens', 4]].forEach(function (p) {
-    cu.appendChild(numRow(p[0], cur[p[1]], function (v) { var cc2 = M.packedInts(6); while (cc2.length < 13) cc2.push(0); cc2[p[1]] = Math.max(0, Math.min(2147483647, Math.round(v))); M.setPackedInts(6, cc2); dirty(); }));
+  // Credits (real money) has no in-game cap. Eridium/Seraph Crystals/Torgue Tokens cap at 500
+  // in-game; anything requested above that just gets dropped to the cap. Eridium specifically
+  // must route anything over 99 through the real id=1 hack-item mechanism (see setEridiumTotal
+  // above) or it produces exactly the "reencode mismatch" Save0001.sav has for real, per Gibbed's
+  // own compiled VerifySaves.exe — Seraph Crystals/Torgue Tokens have no such mechanism to honor,
+  // so they're a plain clamped direct field write.
+  cu.appendChild(numRow('Credits', cur[0], function (v) { var cc2 = M.packedInts(6); while (cc2.length < 13) cc2.push(0); cc2[0] = Math.max(0, Math.min(2147483647, Math.round(v))); M.setPackedInts(6, cc2); dirty(); }));
+  cu.appendChild(numRow('Eridium', getEridiumTotal(M), function (v) { setEridiumTotal(M, v); dirty(); render(); }, { min: 0, max: 500 }));
+  [['Seraph Crystals', 2], ['Torgue Tokens', 4]].forEach(function (p) {
+    cu.appendChild(numRow(p[0], cur[p[1]], function (v) { var cc2 = M.packedInts(6); while (cc2.length < 13) cc2.push(0); cc2[p[1]] = Math.max(0, Math.min(500, Math.round(v))); M.setPackedInts(6, cc2); dirty(); }, { min: 0, max: 500 }));
   });
   c.appendChild(cu);
   var cap = h('div', { class: 'card' }, h('h2', { text: 'Capacity' }));
@@ -324,16 +547,27 @@ function viewSave() {
   // ammo
   var ammo = M.all(11);
   if (ammo.length) {
-    var ac = h('div', { class: 'card' }, h('h2', { text: 'Ammo & upgrades (SDUs)' }), h('div', { class: 'mu', text: 'Amount is current ammo; the second number is this pool\'s own max-capacity level, stored directly in the save (independent bookkeeping from the Black Market SDU purchase counts below).' }));
+    var ps4AmmoLimits = S.platform === 'PS4';
+    var ammoHint = 'Amount is current ammo; the second number is this pool\'s own max-capacity level, stored directly in the save (independent bookkeeping from the Black Market SDU purchase counts below).';
+    if (ps4AmmoLimits) ammoHint += ' PS4 editable limits: 100,000,000 ammo and capacity level 6, based on the provided save; Max buttons are unchanged.';
+    var ac = h('div', { class: 'card' }, h('h2', { text: 'Ammo & upgrades (SDUs)' }), h('div', { class: 'mu', text: ammoHint }));
     ac.appendChild(h('button', { class: 'b s sm', text: 'Max all ammo pools', onclick: function () {
       ammo.forEach(function (e) { var r = M.sub(e); r.setFloat(3, 1100000000); r.setInt(4, 50); });
       dirty(); render(); toast('All ammo pools set to ~1.1e9 (typical "infinite ammo" range)');
     } }));
     ammo.forEach(function (e) {
       var r = M.sub(e), nm = tail(r.str(1)).replace(/^Ammo_|^Res_/, '').replace(/_/g, ' ');
-      var ai = h('input', { type: 'number', value: Math.round(r.float(3)) }), ui = h('input', { type: 'number', value: r.int(4), style: 'width:60px' });
-      ai.addEventListener('change', function () { r.setFloat(3, Math.max(0, Number(ai.value))); dirty(); });
-      ui.addEventListener('change', function () { r.setInt(4, Math.max(0, Math.round(Number(ui.value)))); dirty(); });
+      var aiAttrs = { type: 'number', value: Math.round(r.float(3)) }, uiAttrs = { type: 'number', value: r.int(4), style: 'width:60px' };
+      if (ps4AmmoLimits) { aiAttrs.min = 0; aiAttrs.max = PS4_AMMO_AMOUNT_LIMIT; uiAttrs.min = 0; uiAttrs.max = PS4_AMMO_CAPACITY_LEVEL_LIMIT; }
+      var ai = h('input', aiAttrs), ui = h('input', uiAttrs);
+      ai.addEventListener('change', function () {
+        var amount = clampAmmoInput(ai.value, ps4AmmoLimits ? PS4_AMMO_AMOUNT_LIMIT : Infinity, false);
+        ai.value = amount; r.setFloat(3, amount); dirty();
+      });
+      ui.addEventListener('change', function () {
+        var capacity = clampAmmoInput(ui.value, ps4AmmoLimits ? PS4_AMMO_CAPACITY_LEVEL_LIMIT : Infinity, true);
+        ui.value = capacity; r.setInt(4, capacity); dirty();
+      });
       var maxBtn = h('button', { class: 'b s sm', text: 'Max', onclick: function () { ai.value = 1100000000; ui.value = 50; r.setFloat(3, 1100000000); r.setInt(4, 50); dirty(); toast(nm + ' maxed'); } });
       ac.appendChild(h('div', { class: 'row' }, h('label', { text: nm }), ai, h('span', { class: 'mu', text: 'lvl' }), ui, maxBtn));
     });
@@ -562,9 +796,46 @@ function curBal() { var t = curTypeObj(); if (!t) return null; for (var i = 0; i
 function slotList(slot) { // names allowed for this slot
   var t = curTypeObj(), bl = curBal(), P = BB().P;
   if (!BS.legit) {
-    var want = slot, pe = BS.kind === 'w' ? D.wParts : D.iParts, out = [];
-    Object.keys(pe).forEach(function (k) { if (String(pe[k][2]).toLowerCase() === want) out.push(k); });
-    return out.sort();
+    // Hybrid/"black rarity" mode: ANY tagged part (body/grip/barrel/sight/stock/elemental/
+    // accessory1/accessory2/material) is allowed into EVERY slot, not just its own. Confirmed
+    // this session against a real, detailed community modding guide (se7ensins "Learn BL2
+    // Modding in 15 mins" — fetched and read in full): "Hybrid parts can be placed in Body,
+    // Grip, Barrel, Sight, Stock, Elemental, Accessory #1, Accessory #2, and Material. Hybrid
+    // parts still grant their stats even when they don't render." That's a materially broader
+    // rule than an earlier version of this generator assumed (barrel-only cross-slot) — Body
+    // mismatch is in fact called out as the PRIMARY black-rarity trigger historically, not
+    // Barrel, and Elemental/Accessory 1/Accessory 2 are documented as fully "silent" slots
+    // (no visual change) where a part's stat bonuses still apply — i.e. the same beneficial
+    // part (e.g. a prized legendary barrel) can be placed in its own slot AND again in a silent
+    // slot to stack its bonus twice. Assigning anything to Accessory #2 at all is itself a
+    // separate, independent black-rarity trigger regardless of what part goes there (most
+    // weapon types have no native Accessory #2, so simply using the slot is already off-spec).
+    // Every slot still also offers its own natively-tagged parts first (see the sort below);
+    // this only ADDS the rest as extra cross-slot options, it never removes any.
+    var want = slot, pe = BS.kind === 'w' ? D.wParts : D.iParts, out = [], seen = {};
+    // Weapon part tags (see note above) vs. item part tags. Items (shields, grenade mods, class
+    // mods, relics/artifacts) use a different, generic 9-slot system — alpha through theta plus
+    // material (see ISL above) — confirmed directly against this toolkit's own D.iParts table
+    // (e.g. "GD_Shields.Accessory.Accessory7_Impact_Legendary" is tagged "Delta" there, the same
+    // slot real Gibbed-based guides call out for transplanting the Bee shield's amp-damage
+    // accessory onto a class mod, grenade mod, or relic). Before this fix, item hybrid mode only
+    // ever offered a slot's own native parts — HYBRID_TAGS had no item slot names in it at all,
+    // so cross-slot placement silently never worked for anything but weapons.
+    var HYBRID_TAGS = BS.kind === 'w'
+      ? { body: 1, grip: 1, barrel: 1, sight: 1, stock: 1, elemental: 1, accessory1: 1, accessory2: 1, material: 1 }
+      : { alpha: 1, beta: 1, gamma: 1, delta: 1, epsilon: 1, zeta: 1, eta: 1, theta: 1, material: 1 };
+    Object.keys(pe).forEach(function (k) {
+      var ownSlot = String(pe[k][2]).toLowerCase();
+      if (!seen[k] && (ownSlot === want || HYBRID_TAGS[ownSlot])) { seen[k] = true; out.push(k); }
+    });
+    // Native-slot parts first, then every other tag, each group alphabetical — keeps the
+    // dropdown usable despite now offering ~9x more options per slot than before.
+    out.sort(function (a, b) {
+      var an = String(pe[a][2]).toLowerCase() === want, bn = String(pe[b][2]).toLowerCase() === want;
+      if (an !== bn) return an ? -1 : 1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return out;
   }
   var idx = bl && bl[2][slot] ? bl[2][slot] : (t && t.l[slot] || []);
   return idx.map(function (i) { return P[i]; });
@@ -607,6 +878,43 @@ function loadSerialIntoBuilder(serial) {
   slotsOf().forEach(function (sl) { var p = BS.parts[sl[0]]; if (p && slotList(sl[0]).indexOf(p) < 0) ok = false; });
   BS.legit = ok; BS.out = null; return ok;
 }
+/* ---------- Hybrid item reference (shields, class mods, grenade mods, relics) ----------
+ * Pulled this session from multiple community sources (se7ensins "Gibbed Cross-Hybrid Parts",
+ * se7ensins "[Updated] L33T's Gibbed Guide to item modding", se7ensins "The Hybrid Weapon/Item
+ * Codes Thread", a Steam Community amp-shield-stacking guide) and every part path below was
+ * cross-checked against this toolkit's own real D.iParts table before being listed — the slot tag
+ * shown (Alpha..Theta/Material) is this toolkit's own confirmed value for that exact part, not a
+ * guess from the community writeups (which don't use this toolkit's slot naming). These are
+ * reference pointers for the Gear Builder above (kind = Shield/grenade mod/relic/class mod,
+ * Validator OFF) — pick the type/base you want, then set the listed slot to the listed part.
+ */
+var ITEM_HYBRID_REF = [
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory7_Impact_Legendary', effect: 'Bee shield\'s amp-damage accessory. Reportedly works transplanted onto a class mod, grenade mod, or even a relic/shield of a different type — but needs a real amp/Bee shield equipped to actually apply the bonus. One community report found it displayed red text with no measured damage increase in testing; treat it as unverified until you test it in-game.' },
+  { slot: 'Gamma', part: 'GD_Shields.Capacitor.Capacitor5_Maliwan_FireRes / _ShockRes / _CorrosiveRes', effect: 'Elemental-immunity capacitors (shields). Real, native shield parts — safe to use on their own type; only "hybrid" if placed on a shield balance that wouldn\'t normally roll them.' },
+  { slot: 'Material', part: 'GD_Shields.Material.Material5_Legendary_Juggernaut / Material5_Legendary_AbsorptionNormal', effect: 'Legendary-grade shield materials (Juggernaut damage-on-low-shield bonus; 100%+ absorption chance).' },
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory5_ChimeraLegendary', effect: 'Chimera: resistance to the last element that hit you, plus health regen.' },
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory1_Spike_Fire / _Shock / _Corrosive', effect: 'Melee spike: deals elemental damage back when you\'re hit in melee.' },
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory6_Nova_Fire / _Shock / _Corrosive', effect: 'Elemental nova on shield break.' },
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory2_Roid_LoveThumper', effect: 'Combined Roid (melee damage boost while shield is down) + Nova — the guide that documents this flags it as having a very high recharge delay.' },
+  { slot: 'Alpha', part: 'GD_Artifacts.Body.Body_Proficiency / Body_Afterburner / Body_Protection', effect: 'Relic/artifact body abilities (reload speed; melee/movement speed; damage reduction).' },
+  { slot: 'Alpha/Beta', part: 'GD_Artifacts.Enable1st.EnableFirst_Effect1, GD_Artifacts.Enable2nd.EnableSecond_Effect2 / EnableSecond_Effect3', effect: 'Relic additional-effect enablers — real parts, but every source agrees: putting anything custom in the Alpha slot specifically (this toolkit confirms Body_* abilities and EnableFirst_Effect1 both live in Alpha) risks the "+Core Stat" display bug. Leave Alpha as the relic\'s own native part if you want a clean result.' },
+  { slot: 'Theta', part: 'GD_Artifacts.Upgrade.Upgrade_Grade15', effect: 'Potency/grade upgrade — can reportedly be stacked in more than one free slot, but not alongside a custom Alpha part.' },
+  { slot: 'Epsilon', part: 'GD_GrenadeMods.Damage.Damage_Grade7', effect: 'Grenade damage upgrade.' },
+  { slot: 'Theta', part: 'GD_GrenadeMods.StatusDamage.StatusDamage_Grade5', effect: 'Grenade elemental (status) damage upgrade.' },
+  { slot: 'Zeta', part: 'GD_GrenadeMods.DamageRadius.DamageRadius_ExtraLarge', effect: 'Explosion radius upgrade.' },
+  { slot: 'Beta', part: 'GD_GrenadeMods.Delivery.Delivery_Homing / Delivery_Lob / Delivery_Lob_Sticky', effect: 'Delivery method: homing, lobbed/teleporting, or sticky-lobbed.' }
+];
+function itemHybridRefCard() {
+  var c = h('div', { class: 'card' }, h('h2', { text: 'Known hybrid item parts (reference)' }),
+    h('div', { class: 'mu', text: 'Real part paths from community save-editor research, each checked against this toolkit\'s own part data for the slot it actually occupies here. Type the part name into the matching slot above (parts also show up in that slot\'s dropdown once Validator is off). Unverified from this environment — no live game to confirm against — so back up your save and test in small steps.' }));
+  var tb = h('table');
+  tb.appendChild(h('tr', {}, h('th', { text: 'Slot' }), h('th', { text: 'Part' }), h('th', { text: 'Effect / caveat' })));
+  ITEM_HYBRID_REF.forEach(function (r) {
+    tb.appendChild(h('tr', {}, h('td', { text: r.slot }), h('td', {}, h('code', { text: r.part })), h('td', { text: r.effect })));
+  });
+  c.appendChild(tb);
+  return c;
+}
 function showResult() {
   var ser = buildSerial(), d = describe(ser); BS.out = { ser: ser, d: d, code: 'BL2(' + b64(ser) + ')' };
 }
@@ -636,6 +944,7 @@ function viewBuild() {
     h('div', { class: 'row' }, h('label', { text: 'Validator (only game-legal parts)' }), leg),
     BS.legit ? h('div', { class: 'mu', text: 'On: each part box only lists parts the game itself allows on this base.' })
              : h('div', { class: 'mu warn', text: 'OFF: any part can go on any type. Mismatched builds can freeze or crash the game, or the gun can come out blank/invisible. Back up your save first.' })));
+  if (!w && !BS.legit) c.appendChild(itemHybridRefCard());
   var pc = h('div', { class: 'card' }, h('h2', { text: 'Parts' }));
   slotsOf().forEach(function (sl) {
     var l = slotList(sl[0]); if (BS.legit && !l.length) return;
@@ -677,14 +986,30 @@ function viewBuild() {
 
 /* ---------- Black Rarity Gun Generator ---------- */
 // "Black rarity" is a well-known Borderlands 2 community/save-editor trick, not an
-// official rarity: it's a Legendary or Seraph weapon rebuilt with one part (the
-// barrel) forced onto an off-brand manufacturer, which is the same off-manufacturer
-// mismatch the game renders with a black name/background. Every entry below is one
-// of the two real top-tier bases that exist in BL2 (every base-game + DLC Legendary
-// and Seraph weapon, pulled straight from this toolkit's own verified gun database,
-// window.BL2GUNS) with its barrel swapped for a plain base-game barrel from a
-// different manufacturer. Every {t, b, m, p} here is built and round-trip verified
-// through this file's own real gunSerial()/findRef() — nothing here is invented.
+// official rarity — confirmed this session against a real, detailed community modding guide
+// (se7ensins "Learn BL2 Modding in 15 mins", fetched and read in full) plus corroborating threads
+// from the same community (se7ensins "How to create hybrids (black rarity)", Steam discussions).
+// What actually makes the game render a weapon's name black:
+//   - A Body from a manufacturer that doesn't match its Type/Balance/Manufacturer (the PRIMARY,
+//     historically-cited trigger — not Barrel, as an earlier version of this generator assumed).
+//   - A legendary/unique Barrel that likewise doesn't match Type/Balance/Manufacturer.
+//   - Any part belonging to a different WEAPON TYPE (e.g. a shotgun part on an SMG) — these don't
+//     render at all, but their stats still apply.
+//   - A Material outside the weapon's manufacturer/type (a different *grade* of material, even
+//     Legendary-grade material on a lower-rarity base, is explicitly fine and does NOT trigger it).
+//   - Assigning anything to Accessory #2 at all, independent of what's placed there — most weapon
+//     types have no native second accessory slot, so merely using it is already off-spec.
+// Every entry below swaps the barrel (the simplest, single-part trigger) onto a plain base-game
+// off-brand manufacturer, built from every base-game + DLC Legendary and Seraph weapon in this
+// toolkit's own verified gun database (window.BL2GUNS). Every {t, b, m, p} here is built and
+// round-trip verified through this file's own real gunSerial()/findRef() — nothing here is
+// invented. A second, optional "stack it in Accessory 2" pass (see the generator UI) duplicates
+// that same off-brand barrel part into the otherwise-unused Accessory #2 slot — per the modding
+// guide, a part placed in a slot it doesn't visually belong to ("Elemental, Accessory #1, and
+// Accessory #2 can hold hybrid parts with no visual change") still grants its stat bonuses, so
+// this is a documented way to apply the same barrel's bonus twice on one weapon. This can't be
+// verified against the live game from here, so it's offered as an opt-in, clearly labeled as
+// community-documented rather than a guaranteed effect.
 var BR_DB = [
   { cat: 'SMGs', name: 'Actualizer (off-frame Bandit)', baseRarity: 'Seraph', rc: { t: 'GD_Weap_SMG.A_Weapons.WT_SMG_Hyperion', b: 'GD_Orchid_RaidWeapons.SMG.Actualizer.Orchid_Seraph_Actualizer_Balance', m: 'GD_Manufacturers.Manufacturers.Hyperion', p: ['GD_Weap_SMG.Body.SMG_Body_Hyperion_VarC','GD_Weap_SMG.Grip.SMG_Grip_Hyperion','GD_Weap_SMG.Barrel.SMG_Barrel_Bandit','GD_Weap_SMG.Sight.SMG_Sight_Hyperion','GD_Weap_SMG.Stock.SMG_Stock_Hyperion','GD_Weap_SMG.elemental.SMG_Elemental_None','GD_Weap_SMG.Accessory.SMG_Accessory_Bayonet_1',null,'GD_Orchid_RaidWeapons.ManufacturerMaterials.Mat_Hyperion_1_Actualizer'] } },
   { cat: 'Launchers', name: 'Ahab (off-frame Bandit)', baseRarity: 'Seraph', rc: { t: 'GD_Weap_Launchers.A_Weapons.WT_Torgue_Launcher', b: 'GD_Orchid_RaidWeapons.RPG.Ahab.Orchid_Seraph_Ahab_Balance', m: 'GD_Manufacturers.Manufacturers.Torgue', p: ['GD_Weap_Launchers.Body.L_Body_Torgue_4','GD_Weap_Launchers.Grip.L_Grip_Torgue','GD_Weap_Launchers.Barrel.L_Barrel_Bandit','GD_Weap_Launchers.Sight.RL_Sight_Torgue','GD_Weap_Launchers.Exhaust.L_Exhaust_Torgue','GD_Weap_Launchers.elemental.RL_Elemental_None','GD_Weap_Launchers.Accessory.RL_Accessory_BodyMod_1_Mag',null,'GD_Orchid_RaidWeapons.ManufacturerMaterials.Mat_Torgue_1_Ahab'] } },
@@ -742,11 +1067,16 @@ var BR_DB = [
 function viewBlackRarity() {
   var c = h('div');
   c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'Black Rarity Gun Generator' }),
-    h('div', { class: 'mu', text: 'Every one of the ' + BR_DB.length + ' entries below is a real Legendary or Seraph weapon (every one this toolkit has verified data for) rebuilt with an off-brand barrel — the classic "black rarity" hybrid trick. Pick a level and where to deliver it, then Build. Mismatched parts can make a gun unstable in-game; back up your save first.' })));
+    h('div', { class: 'mu', text: 'Every one of the ' + BR_DB.length + ' entries below is a real Legendary or Seraph weapon (every one this toolkit has verified data for) rebuilt with an off-brand barrel — the classic "black rarity"/hybrid trick: a barrel from outside the weapon\'s own part pool. Pick a level and where to deliver it, then Build. Mismatched parts can make a gun unstable in-game; back up your save first.' })));
   var lvl = { v: 50 };
   var lvlInput = h('input', { type: 'number', min: 1, max: 127, value: lvl.v, style: 'width:80px' });
   lvlInput.addEventListener('change', function () { lvl.v = Math.max(1, Math.min(127, Math.round(Number(lvlInput.value)) || 50)); });
   c.appendChild(h('div', { class: 'card sbar' }, h('div', { class: 'row' }, h('label', { text: 'Level for every build' }), lvlInput)));
+
+  // Mission-reward delivery needs a mission to hang the reward off of. Rather than guess/
+  // hardcode one, pull the player's own COMPLETED missions straight out of this save (field
+  // 18 → MissionData → status===4) — real data from this exact file, never invented.
+  var completedMissions = (S.kind === 'save') ? getCompletedMissions(S.save.msg) : [];
   var cats = {}; BR_DB.forEach(function (e) { (cats[e.cat] = cats[e.cat] || []).push(e); });
   var order = ['Pistols', 'SMGs', 'Shotguns', 'Assault Rifles', 'Sniper Rifles', 'Launchers'];
   order.concat(Object.keys(cats).filter(function (k) { return order.indexOf(k) < 0; })).forEach(function (cat) {
@@ -756,19 +1086,47 @@ function viewBlackRarity() {
       var row = h('div', { class: 'item' }, h('div', { class: 't' }, entry.name, ' ', h('span', { class: 'pill ' + entry.baseRarity, text: entry.baseRarity })));
       var out = h('div', { class: 'mu' });
       var dest = h('select', null,
-        h('option', { value: 'pack', text: 'Backpack (PC)' }),
-        h('option', { value: 'bank', text: 'Reward item — Bank (console-safe)' }));
-      dest.value = (S.platform && S.platform !== 'pc') ? 'bank' : 'pack';
-      var btns = h('div', { class: 'row' }, h('label', { text: 'Deliver to' }), dest,
+        h('option', { value: 'reward', text: 'Mission reward (real, console-safe)' }),
+        h('option', { value: 'pack', text: 'Backpack' }),
+        h('option', { value: 'bank', text: 'Bank' }));
+      dest.value = completedMissions.length ? 'reward' : ((S.platform && S.platform !== 'PC') ? 'bank' : 'pack');
+      var missionSel = h('select', { style: completedMissions.length ? '' : 'display:none' });
+      completedMissions.forEach(function (m) {
+        var info = GB.missions && GB.missions[m.name];
+        var label = (info && info.name ? info.name : m.name) + ' (PT ' + (m.ptIndex + 1) + ')';
+        missionSel.appendChild(h('option', { value: String(m.ptIndex) + '\u0000' + m.name, text: label }));
+      });
+      function syncMissionVisibility() { missionSel.style.display = (dest.value === 'reward') ? '' : 'none'; }
+      dest.addEventListener('change', syncMissionVisibility); syncMissionVisibility();
+      // Accessory #2 has no native part for any weapon in this list (every BR_DB entry's p[7] is
+      // null) and has nothing to do with rendering — per the community modding guide, a part can
+      // sit there purely to apply its stats a second time with no visual change. Opt-in and
+      // clearly labeled, since it can't be verified against the live game from here.
+      var stackAcc2 = h('input', { type: 'checkbox' });
+      var btns = h('div', { class: 'row' }, h('label', { text: 'Deliver as' }), dest, missionSel,
+        h('label', { text: 'Stack barrel into Acc. 2', title: 'Also places the off-brand barrel part into the unused Accessory 2 slot, which some community guides report still applies its stat bonus a second time with no visual change. Unverified against the live game — opt-in only.' }), stackAcc2,
         h('button', { class: 'b s', text: 'Build', onclick: function () {
           try {
-            var ser = gunSerial(entry.rc, lvl.v, 0), code = codeOf(ser);
+            var rc = entry.rc;
+            if (stackAcc2.checked) { rc = { t: rc.t, b: rc.b, m: rc.m, p: rc.p.slice() }; rc.p[7] = rc.p[2]; }
+            var ser = gunSerial(rc, lvl.v, 0), code = codeOf(ser);
             out.textContent = '';
             var ta = h('textarea', { rows: 2, readonly: 'readonly', style: 'width:100%;margin:6px 0' }); ta.value = code; out.appendChild(ta);
             var abtns = h('div', { class: 'row' });
-            abtns.appendChild(h('button', { class: 'b', text: dest.value === 'bank' ? 'Add as reward item (bank)' : 'Add to backpack', onclick: function () {
+            var addLabel = dest.value === 'reward' ? 'Add as mission reward' : (dest.value === 'bank' ? 'Add to bank' : 'Add to backpack');
+            abtns.appendChild(h('button', { class: 'b', text: addLabel, onclick: function () {
               if (S.kind !== 'save') { toast('Open a save on the Files tab first'); return; }
-              try { addSerial(ser, dest.value); toast('Added ' + entry.name + ' (level ' + lvl.v + ')' + (dest.value === 'bank' ? ' to the bank' : ' to the backpack')); } catch (e) { toast('Could not add: ' + e.message, 5000); }
+              try {
+                if (dest.value === 'reward') {
+                  if (!missionSel.value) { toast('No completed mission found in this save to attach the reward to — pick Backpack or Bank instead.', 5000); return; }
+                  var parts = missionSel.value.split('\u0000'), ptIndex = Number(parts[0]), missionName = parts[1];
+                  addMissionRewardItem(ser, ptIndex, missionName);
+                  toast('Added ' + entry.name + ' (level ' + lvl.v + ') as a pending reward for "' + missionName + '"');
+                } else {
+                  addSerial(ser, dest.value);
+                  toast('Added ' + entry.name + ' (level ' + lvl.v + ')' + (dest.value === 'bank' ? ' to the bank' : ' to the backpack'));
+                }
+              } catch (e) { toast('Could not add: ' + e.message, 5000); }
             } }));
             abtns.appendChild(h('button', { class: 'b s', text: 'Copy code', onclick: function () { copyText(code); } }));
             out.appendChild(abtns);
@@ -780,8 +1138,12 @@ function viewBlackRarity() {
     c.appendChild(card);
   });
   c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'About the delivery choice' }),
-    h('div', { class: 'mu', text: '"Backpack" puts the item straight into your weapon backpack slots — fine on PC.' }),
-    h('div', { class: 'mu warn', text: '"Reward item" stores it in the bank instead. This save format, as this toolkit decodes it, has no field for a scripted mission reward — missions only store name/status/level, not a reward item — so there is no honest way to literally hand these out as a quest reward. Bank storage is offered as the safer console delivery path instead (it draws less attention from in-game/profile sanity checks than a backpack item that suddenly appears), but it is not literally a mission reward, and this won\'t claim it is. A real PS4 save with a modded mission-reward item would let this be scanned and a true reward-item path added instead of approximated.' })));
+    h('div', { class: 'mu', text: '"Mission reward" writes the gun into this save\'s own MissionPlaythroughData → PendingMissionRewards → PackedWeaponRewards field (confirmed against Gibbed\'s real Borderlands2.ProtoBufFormats source) — the same mechanism the game itself uses to hand out quest-reward weapons, attached to one of your own already-completed missions. This is how Black Rarity/hybrid guns actually load correctly on console, per the real reward-item path rather than an approximation.' }),
+    h('div', { class: 'mu', text: '"Backpack" puts the item straight into your weapon backpack slots — fine on PC, and "Bank" stores it in the shared bank instead; either works on PC but is not the real reward-item mechanism, so prefer "Mission reward" for console.' }),
+    (completedMissions.length ? null : h('div', { class: 'mu warn', text: 'No completed mission was found in the currently open save, so "Mission reward" has nothing to attach to yet — open a save with at least one finished mission, or use Backpack/Bank instead.' }))));
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'What actually makes a weapon "black"' }),
+    h('div', { class: 'mu', text: 'Confirmed this session against a real community modding guide (se7ensins "Learn BL2 Modding in 15 mins"), not assumed: a Body from a manufacturer that doesn\'t match the weapon\'s Type/Balance/Manufacturer is the primary historical trigger — not the barrel. A mismatched legendary/unique Barrel triggers it too (what every entry below uses, since it\'s the single simplest part to swap). A part from a different weapon type entirely never renders but still applies its stats. A Material from a different manufacturer or weapon type triggers it; a different material *grade* (even Legendary-grade material on a lower-rarity base) does not. And using Accessory #2 at all is its own separate trigger, whatever part goes there — most weapon types have no native second accessory slot.' }),
+    h('div', { class: 'mu', text: 'The same source documents Elemental, Accessory #1 and Accessory #2 as fully "silent" slots: a part placed there with the wrong type for that slot shows no visual change at all, but its stat bonuses are still reported to apply. The "Stack barrel into Acc. 2" checkbox above puts the same off-brand barrel into that otherwise-empty slot on that basis — it\'s a documented community technique, not something verified against a live copy of the game from here, so treat the doubled effect as reported rather than guaranteed.' })));
   return c;
 }
 
@@ -1176,15 +1538,36 @@ function rawValueCell(e, onchange) {
   });
   return h('div', null, ta, mode);
 }
+// Friendly-name hints for a few raw leaf fields, sourced from the real Gibbed data dumps (GB) --
+// purely informational labels next to the still-raw, still-editable value; never changes what's
+// stored. Only wired where the mapping was verified against real save bytes (see data_gibbed.js's
+// generating script): mission codenames (field 18.3.1) directly match GB.missions' keys, and the
+// fast-travel station fields (16, repeated/discovered; 17, last-used) store the bare resource_name
+// string, confirmed by decoding real saves and checking every value resolves through
+// GB.travelStationsByResourceName. "dlc id" fields are deliberately left unmapped: nothing
+// independently confirms whether they index Downloadable Packages.json or Downloadable
+// Contents.json, and a wrong label would be worse than none.
+function rawFriendlyHint(fullPath, e) {
+  if (e.wt !== 2) return null;
+  var key = fullPath.join('.');
+  var text = tryUtf8(e.data);
+  if (text == null) return null;
+  if (key === '18.3.1' && GB.missions && GB.missions[text]) return GB.missions[text].name;
+  if ((key === '16' || key === '17') && GB.travelStationsByResourceName && GB.travelStationsByResourceName[text]) return GB.travelStationsByResourceName[text];
+  return null;
+}
 function rawTable(M, path) {
   path = path || [];
   var t = h('table');
   t.appendChild(h('tr', null, h('th', { text: '#' }), h('th', { text: 'name' }), h('th', { text: 'type' }), h('th', { text: 'value' }), h('th', { text: '' })));
   M.entries.slice().forEach(function (e) {
-    var node = treeNode(path.concat([e.n])), nm = node ? node.name : '';
+    var fullPath = path.concat([e.n]), node = treeNode(fullPath), nm = node ? node.name : '';
     var td5 = h('td');
+    var hint = rawFriendlyHint(fullPath, e);
+    var valCell = h('td', null, rawValueCell(e, dirty));
+    if (hint) valCell.appendChild(h('div', { class: 'mu', style: 'font-size:11px', text: '↳ ' + hint }));
     var tr = h('tr', null, h('td', { text: String(e.n) }), h('td', { class: 'mu', text: nm || '—' }), h('td', { class: 'mu', text: wtLabel(e.wt) }),
-      h('td', null, rawValueCell(e, dirty)), td5);
+      valCell, td5);
     if (e.wt === 2) {
       var expBtn = h('button', { class: 'b s sm', text: '▸ as message' });
       expBtn.addEventListener('click', function () {
@@ -1223,6 +1606,28 @@ function addFieldForm(M, after) {
   });
   return h('div', { class: 'row' }, h('label', { text: 'Add raw field' }), num, wtSel, val, btn);
 }
+// Read-only reference card for Gibbed's real "Developer Perks.json" dump -- the button-chain
+// cheat codes Gearbox left in retail builds for dev/QA accounts (e.g. holding both triggers twice
+// grants 10 free levels). Informational only, nothing here is written to the save.
+function devPerksPanel() {
+  var dp = GB.developerPerks;
+  if (!dp || !dp.perks || !dp.perks.length) return null;
+  var open = false;
+  var body = h('div', { class: 'hide' });
+  var btn = h('button', {
+    class: 'b s sm', text: 'Show developer button-chain cheats (reference only)', onclick: function () {
+      open = !open; body.classList.toggle('hide', !open);
+    }
+  });
+  dp.perks.forEach(function (p) {
+    body.appendChild(h('div', { class: 'row' },
+      h('span', { class: 'tag', text: (p.button_chain || []).join(' → ').replace(/XboxTypeS_/g, '') }),
+      h('span', { class: 'mu', text: p.command || '' })));
+  });
+  return h('div', { class: 'card' }, h('h2', { text: 'Developer perks' }),
+    h('div', { class: 'mu', text: 'Button-chain cheat codes left in retail builds for Gearbox dev/QA accounts (' + dp.perks.length + ' known). Reference only -- not wired to any control.' }),
+    btn, body);
+}
 function advancedRawPanel(M) {
   var open = false;
   var body = h('div');
@@ -1233,6 +1638,7 @@ function advancedRawPanel(M) {
       if (open) { body.appendChild(h('div', { class: 'mu', text: 'Every field the parser found, by number. Expand "bytes / message" fields to dig into challenges, missions, fast-travel unlocks, and anything else not named above.' })); body.appendChild(rawTable(M, [])); body.appendChild(addFieldForm(M)); }
     }
   });
-  return h('div', { class: 'card' }, h('h2', { text: 'Advanced' }), btn, body);
+  var dpPanel = devPerksPanel();
+  return h('div', null, h('div', { class: 'card' }, h('h2', { text: 'Advanced' }), btn, body), dpPanel || h('div'));
 }
 })();

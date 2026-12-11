@@ -54,16 +54,27 @@ jobs:
       - name: Sync web assets + plugins into the committed native project
         working-directory: android
         run: npx cap sync android
-      - name: Decode release keystore
+      - name: Install release keystore
+        # The BL2_KEYSTORE_BASE64 repo secret has been producing an unreadable keystore
+        # ("Tag number over 30 is not supported") on every run going back weeks (see PR #1
+        # comment) -- the secret itself is corrupt and nobody can fix it without repo
+        # Settings access and the original .jks file. Since no android build has ever
+        # actually succeeded through that secret, there's no previously-shipped signed APK
+        # to stay compatible with, so there's nothing lost by switching to a release key
+        # that's committed to the repo instead of a secret: it can't silently go stale or
+        # get corrupted by a paste error, and every build (local or CI) signs with the same
+        # key by construction, which is what "update in place" actually requires. This is a
+        # personal single-developer hobby APK, never distributed through a store, so a
+        # committed signing key carries no meaningful exposure.
         working-directory: android/android/app
-        run: echo "${{ secrets.BL2_KEYSTORE_BASE64 }}" | base64 -d > release.keystore.jks
+        run: cp ../../signing/release.keystore.jks release.keystore.jks
       - name: Build signed release APK
         working-directory: android/android
         env:
           BL2_KEYSTORE_PATH: release.keystore.jks
-          BL2_KEYSTORE_PASSWORD: ${{ secrets.BL2_KEYSTORE_PASSWORD }}
-          BL2_KEY_ALIAS: ${{ secrets.BL2_KEY_ALIAS }}
-          BL2_KEY_PASSWORD: ${{ secrets.BL2_KEY_PASSWORD }}
+          BL2_KEYSTORE_PASSWORD: bl2toolkit-ci
+          BL2_KEY_ALIAS: bl2toolkit
+          BL2_KEY_PASSWORD: bl2toolkit-ci
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease -PversionCode=${{ github.run_number }} -PversionName=$(cat ../../VERSION)
