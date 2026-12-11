@@ -813,7 +813,17 @@ function slotList(slot) { // names allowed for this slot
     // Every slot still also offers its own natively-tagged parts first (see the sort below);
     // this only ADDS the rest as extra cross-slot options, it never removes any.
     var want = slot, pe = BS.kind === 'w' ? D.wParts : D.iParts, out = [], seen = {};
-    var HYBRID_TAGS = { body: 1, grip: 1, barrel: 1, sight: 1, stock: 1, elemental: 1, accessory1: 1, accessory2: 1, material: 1 };
+    // Weapon part tags (see note above) vs. item part tags. Items (shields, grenade mods, class
+    // mods, relics/artifacts) use a different, generic 9-slot system — alpha through theta plus
+    // material (see ISL above) — confirmed directly against this toolkit's own D.iParts table
+    // (e.g. "GD_Shields.Accessory.Accessory7_Impact_Legendary" is tagged "Delta" there, the same
+    // slot real Gibbed-based guides call out for transplanting the Bee shield's amp-damage
+    // accessory onto a class mod, grenade mod, or relic). Before this fix, item hybrid mode only
+    // ever offered a slot's own native parts — HYBRID_TAGS had no item slot names in it at all,
+    // so cross-slot placement silently never worked for anything but weapons.
+    var HYBRID_TAGS = BS.kind === 'w'
+      ? { body: 1, grip: 1, barrel: 1, sight: 1, stock: 1, elemental: 1, accessory1: 1, accessory2: 1, material: 1 }
+      : { alpha: 1, beta: 1, gamma: 1, delta: 1, epsilon: 1, zeta: 1, eta: 1, theta: 1, material: 1 };
     Object.keys(pe).forEach(function (k) {
       var ownSlot = String(pe[k][2]).toLowerCase();
       if (!seen[k] && (ownSlot === want || HYBRID_TAGS[ownSlot])) { seen[k] = true; out.push(k); }
@@ -868,6 +878,43 @@ function loadSerialIntoBuilder(serial) {
   slotsOf().forEach(function (sl) { var p = BS.parts[sl[0]]; if (p && slotList(sl[0]).indexOf(p) < 0) ok = false; });
   BS.legit = ok; BS.out = null; return ok;
 }
+/* ---------- Hybrid item reference (shields, class mods, grenade mods, relics) ----------
+ * Pulled this session from multiple community sources (se7ensins "Gibbed Cross-Hybrid Parts",
+ * se7ensins "[Updated] L33T's Gibbed Guide to item modding", se7ensins "The Hybrid Weapon/Item
+ * Codes Thread", a Steam Community amp-shield-stacking guide) and every part path below was
+ * cross-checked against this toolkit's own real D.iParts table before being listed — the slot tag
+ * shown (Alpha..Theta/Material) is this toolkit's own confirmed value for that exact part, not a
+ * guess from the community writeups (which don't use this toolkit's slot naming). These are
+ * reference pointers for the Gear Builder above (kind = Shield/grenade mod/relic/class mod,
+ * Validator OFF) — pick the type/base you want, then set the listed slot to the listed part.
+ */
+var ITEM_HYBRID_REF = [
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory7_Impact_Legendary', effect: 'Bee shield\'s amp-damage accessory. Reportedly works transplanted onto a class mod, grenade mod, or even a relic/shield of a different type — but needs a real amp/Bee shield equipped to actually apply the bonus. One community report found it displayed red text with no measured damage increase in testing; treat it as unverified until you test it in-game.' },
+  { slot: 'Gamma', part: 'GD_Shields.Capacitor.Capacitor5_Maliwan_FireRes / _ShockRes / _CorrosiveRes', effect: 'Elemental-immunity capacitors (shields). Real, native shield parts — safe to use on their own type; only "hybrid" if placed on a shield balance that wouldn\'t normally roll them.' },
+  { slot: 'Material', part: 'GD_Shields.Material.Material5_Legendary_Juggernaut / Material5_Legendary_AbsorptionNormal', effect: 'Legendary-grade shield materials (Juggernaut damage-on-low-shield bonus; 100%+ absorption chance).' },
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory5_ChimeraLegendary', effect: 'Chimera: resistance to the last element that hit you, plus health regen.' },
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory1_Spike_Fire / _Shock / _Corrosive', effect: 'Melee spike: deals elemental damage back when you\'re hit in melee.' },
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory6_Nova_Fire / _Shock / _Corrosive', effect: 'Elemental nova on shield break.' },
+  { slot: 'Delta', part: 'GD_Shields.Accessory.Accessory2_Roid_LoveThumper', effect: 'Combined Roid (melee damage boost while shield is down) + Nova — the guide that documents this flags it as having a very high recharge delay.' },
+  { slot: 'Alpha', part: 'GD_Artifacts.Body.Body_Proficiency / Body_Afterburner / Body_Protection', effect: 'Relic/artifact body abilities (reload speed; melee/movement speed; damage reduction).' },
+  { slot: 'Alpha/Beta', part: 'GD_Artifacts.Enable1st.EnableFirst_Effect1, GD_Artifacts.Enable2nd.EnableSecond_Effect2 / EnableSecond_Effect3', effect: 'Relic additional-effect enablers — real parts, but every source agrees: putting anything custom in the Alpha slot specifically (this toolkit confirms Body_* abilities and EnableFirst_Effect1 both live in Alpha) risks the "+Core Stat" display bug. Leave Alpha as the relic\'s own native part if you want a clean result.' },
+  { slot: 'Theta', part: 'GD_Artifacts.Upgrade.Upgrade_Grade15', effect: 'Potency/grade upgrade — can reportedly be stacked in more than one free slot, but not alongside a custom Alpha part.' },
+  { slot: 'Epsilon', part: 'GD_GrenadeMods.Damage.Damage_Grade7', effect: 'Grenade damage upgrade.' },
+  { slot: 'Theta', part: 'GD_GrenadeMods.StatusDamage.StatusDamage_Grade5', effect: 'Grenade elemental (status) damage upgrade.' },
+  { slot: 'Zeta', part: 'GD_GrenadeMods.DamageRadius.DamageRadius_ExtraLarge', effect: 'Explosion radius upgrade.' },
+  { slot: 'Beta', part: 'GD_GrenadeMods.Delivery.Delivery_Homing / Delivery_Lob / Delivery_Lob_Sticky', effect: 'Delivery method: homing, lobbed/teleporting, or sticky-lobbed.' }
+];
+function itemHybridRefCard() {
+  var c = h('div', { class: 'card' }, h('h2', { text: 'Known hybrid item parts (reference)' }),
+    h('div', { class: 'mu', text: 'Real part paths from community save-editor research, each checked against this toolkit\'s own part data for the slot it actually occupies here. Type the part name into the matching slot above (parts also show up in that slot\'s dropdown once Validator is off). Unverified from this environment — no live game to confirm against — so back up your save and test in small steps.' }));
+  var tb = h('table');
+  tb.appendChild(h('tr', {}, h('th', { text: 'Slot' }), h('th', { text: 'Part' }), h('th', { text: 'Effect / caveat' })));
+  ITEM_HYBRID_REF.forEach(function (r) {
+    tb.appendChild(h('tr', {}, h('td', { text: r.slot }), h('td', {}, h('code', { text: r.part })), h('td', { text: r.effect })));
+  });
+  c.appendChild(tb);
+  return c;
+}
 function showResult() {
   var ser = buildSerial(), d = describe(ser); BS.out = { ser: ser, d: d, code: 'BL2(' + b64(ser) + ')' };
 }
@@ -897,6 +944,7 @@ function viewBuild() {
     h('div', { class: 'row' }, h('label', { text: 'Validator (only game-legal parts)' }), leg),
     BS.legit ? h('div', { class: 'mu', text: 'On: each part box only lists parts the game itself allows on this base.' })
              : h('div', { class: 'mu warn', text: 'OFF: any part can go on any type. Mismatched builds can freeze or crash the game, or the gun can come out blank/invisible. Back up your save first.' })));
+  if (!w && !BS.legit) c.appendChild(itemHybridRefCard());
   var pc = h('div', { class: 'card' }, h('h2', { text: 'Parts' }));
   slotsOf().forEach(function (sl) {
     var l = slotList(sl[0]); if (BS.legit && !l.length) return;
