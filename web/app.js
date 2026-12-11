@@ -427,6 +427,65 @@ function findPlaythroughEntryRaw(M) {
   for (var i = 0; i < es.length; i++) { if (isPlaythroughEntry(M.sub(es[i]))) return es[i]; }
   return null;
 }
+// Eridium overflow (SaveExpansion.cs id=1) — the ONLY currency with a hack-item mechanism in the
+// real save format. Confirmed directly against a real Gibbed VerifySaves.exe run (compiled from
+// source) against a real save: CurrencyOnHand[1] (Eridium) had been written as 2147483647 with no
+// backing id=1 entry, and Gibbed's own reencode round-trip (decode → extract hacks → re-add hacks
+// → re-serialize → byte-compare) failed on exactly that field — proof the real save format can
+// never hold Eridium > 99 directly; anything above 99 MUST be split into field=99 + an id=1 hack
+// entry holding the remainder (AddExpansionSavedataToUnloadableItemData in the real source).
+// Seraph Crystals (index 2) and Torgue Tokens (index 4) have NO such id in the real source at
+// all — grepped SaveExpansion.cs in full, only ids 1-5 exist (1=Eridium, 2=playthrough overflow,
+// 3=PlayerHasPlayedInPlaythroughThree, 4=OP level, 5=last OP choice) — so those two are plain
+// direct field writes with no overflow routing needed.
+function isEridiumEntry(sub) { if (!sub.first(2)) return false; var raw = sub.int(2); return raw < 0 && ((-raw) & 0xFF) === 1; }
+function findEridiumEntry(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { var sub = M.sub(es[i]); if (isEridiumEntry(sub)) return sub; }
+  return null;
+}
+function findEridiumEntryRaw(M) {
+  var es = M.all(53);
+  for (var i = 0; i < es.length; i++) { if (isEridiumEntry(M.sub(es[i]))) return es[i]; }
+  return null;
+}
+// Folds the hack entry back into the effective total, mirroring Gibbed's
+// ExtractExpansionSavedataFromUnloadableItemData (id=1 branch: CurrencyOnHand[1] += value1).
+function getEridiumTotal(M) {
+  var cc2 = M.packedInts(6); while (cc2.length < 2) cc2.push(0);
+  var base = cc2[1];
+  var sub = findEridiumEntry(M);
+  if (!sub) return base;
+  var extra = ((-sub.int(2)) >> 8) & 0x7FFFFF;
+  return base + extra;
+}
+// Caps the effective total at 500 (in-game cap for non-Credits currency; anything requested above
+// it is just dropped to the cap, there's no further storage for it). Below 100 it's a plain direct
+// field write with the hack entry removed; 100-500 splits into field=99 + id=1 overflow, exactly
+// matching the real AddExpansionSavedataToUnloadableItemData(1, total-99) path.
+function setEridiumTotal(M, total) {
+  total = Math.max(0, Math.min(500, Math.round(total)));
+  var cc2 = M.packedInts(6); while (cc2.length < 2) cc2.push(0);
+  var sub = findEridiumEntry(M);
+  if (total <= 99) {
+    cc2[1] = total; M.setPackedInts(6, cc2);
+    if (sub) { var raw = findEridiumEntryRaw(M); if (raw) M.remove(raw); }
+  } else {
+    cc2[1] = 99; M.setPackedInts(6, cc2);
+    var overflow = total - 99;
+    var encoded = -(1 | (overflow << 8));
+    if (sub) {
+      sub.setInt(2, encoded); sub.setInt(3, 0); sub.setInt(4, 0);
+    } else {
+      var nm = new B.Msg(), tmpl = new Uint8Array(40);
+      [7, 0, 0, 0, 0, 57, 42, 255].forEach(function (b, i) { tmpl[i] = b; });
+      nm.setBytes(1, tmpl); nm.setInt(2, encoded); nm.setInt(3, 0); nm.setInt(4, 0);
+      sub = M.addSub(53, nm).sub;
+    }
+    sub.entries.sort(function (a, b) { return a.n - b.n; });
+  }
+  M.entries.sort(function (a, b) { return a.n - b.n; });
+}
 function viewSave() {
   var c = h('div'), M = S.save.msg;
   var cls = M.str(1), lvl = M.int(2), xp = M.int(3);
@@ -461,8 +520,16 @@ function viewSave() {
   } }));
   c.appendChild(cc);
   var cu = h('div', { class: 'card' }, h('h2', { text: 'Currency' }));
-  [['Credits', 0], ['Eridium', 1], ['Seraph Crystals', 2], ['Torgue Tokens', 4]].forEach(function (p) {
-    cu.appendChild(numRow(p[0], cur[p[1]], function (v) { var cc2 = M.packedInts(6); while (cc2.length < 13) cc2.push(0); cc2[p[1]] = Math.max(0, Math.min(2147483647, Math.round(v))); M.setPackedInts(6, cc2); dirty(); }));
+  // Credits (real money) has no in-game cap. Eridium/Seraph Crystals/Torgue Tokens cap at 500
+  // in-game; anything requested above that just gets dropped to the cap. Eridium specifically
+  // must route anything over 99 through the real id=1 hack-item mechanism (see setEridiumTotal
+  // above) or it produces exactly the "reencode mismatch" Save0001.sav has for real, per Gibbed's
+  // own compiled VerifySaves.exe — Seraph Crystals/Torgue Tokens have no such mechanism to honor,
+  // so they're a plain clamped direct field write.
+  cu.appendChild(numRow('Credits', cur[0], function (v) { var cc2 = M.packedInts(6); while (cc2.length < 13) cc2.push(0); cc2[0] = Math.max(0, Math.min(2147483647, Math.round(v))); M.setPackedInts(6, cc2); dirty(); }));
+  cu.appendChild(numRow('Eridium', getEridiumTotal(M), function (v) { setEridiumTotal(M, v); dirty(); render(); }, { min: 0, max: 500 }));
+  [['Seraph Crystals', 2], ['Torgue Tokens', 4]].forEach(function (p) {
+    cu.appendChild(numRow(p[0], cur[p[1]], function (v) { var cc2 = M.packedInts(6); while (cc2.length < 13) cc2.push(0); cc2[p[1]] = Math.max(0, Math.min(500, Math.round(v))); M.setPackedInts(6, cc2); dirty(); }, { min: 0, max: 500 }));
   });
   c.appendChild(cu);
   var cap = h('div', { class: 'card' }, h('h2', { text: 'Capacity' }));
@@ -729,18 +796,36 @@ function curBal() { var t = curTypeObj(); if (!t) return null; for (var i = 0; i
 function slotList(slot) { // names allowed for this slot
   var t = curTypeObj(), bl = curBal(), P = BB().P;
   if (!BS.legit) {
-    // Hybrid/"black rarity" mode: a part tagged as a barrel is allowed into EVERY slot (sight,
-    // stock, accessory, elemental, etc), not just the Barrel slot itself — this is the classic
-    // black-rarity/hybrid trick the user described ("a barrel in literally any and every slot"),
-    // confirmed against this toolkit's own part-tag data (D.wParts[k][2] === 'barrel', 203 real
-    // weapon parts carry that tag). Every other slot still also offers its own natively-tagged
-    // parts as before; this only ADDS barrel parts as extra options, it never removes any.
+    // Hybrid/"black rarity" mode: ANY tagged part (body/grip/barrel/sight/stock/elemental/
+    // accessory1/accessory2/material) is allowed into EVERY slot, not just its own. Confirmed
+    // this session against a real, detailed community modding guide (se7ensins "Learn BL2
+    // Modding in 15 mins" — fetched and read in full): "Hybrid parts can be placed in Body,
+    // Grip, Barrel, Sight, Stock, Elemental, Accessory #1, Accessory #2, and Material. Hybrid
+    // parts still grant their stats even when they don't render." That's a materially broader
+    // rule than an earlier version of this generator assumed (barrel-only cross-slot) — Body
+    // mismatch is in fact called out as the PRIMARY black-rarity trigger historically, not
+    // Barrel, and Elemental/Accessory 1/Accessory 2 are documented as fully "silent" slots
+    // (no visual change) where a part's stat bonuses still apply — i.e. the same beneficial
+    // part (e.g. a prized legendary barrel) can be placed in its own slot AND again in a silent
+    // slot to stack its bonus twice. Assigning anything to Accessory #2 at all is itself a
+    // separate, independent black-rarity trigger regardless of what part goes there (most
+    // weapon types have no native Accessory #2, so simply using the slot is already off-spec).
+    // Every slot still also offers its own natively-tagged parts first (see the sort below);
+    // this only ADDS the rest as extra cross-slot options, it never removes any.
     var want = slot, pe = BS.kind === 'w' ? D.wParts : D.iParts, out = [], seen = {};
+    var HYBRID_TAGS = { body: 1, grip: 1, barrel: 1, sight: 1, stock: 1, elemental: 1, accessory1: 1, accessory2: 1, material: 1 };
     Object.keys(pe).forEach(function (k) {
       var ownSlot = String(pe[k][2]).toLowerCase();
-      if ((ownSlot === want || ownSlot === 'barrel') && !seen[k]) { seen[k] = true; out.push(k); }
+      if (!seen[k] && (ownSlot === want || HYBRID_TAGS[ownSlot])) { seen[k] = true; out.push(k); }
     });
-    return out.sort();
+    // Native-slot parts first, then every other tag, each group alphabetical — keeps the
+    // dropdown usable despite now offering ~9x more options per slot than before.
+    out.sort(function (a, b) {
+      var an = String(pe[a][2]).toLowerCase() === want, bn = String(pe[b][2]).toLowerCase() === want;
+      if (an !== bn) return an ? -1 : 1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return out;
   }
   var idx = bl && bl[2][slot] ? bl[2][slot] : (t && t.l[slot] || []);
   return idx.map(function (i) { return P[i]; });
@@ -853,14 +938,30 @@ function viewBuild() {
 
 /* ---------- Black Rarity Gun Generator ---------- */
 // "Black rarity" is a well-known Borderlands 2 community/save-editor trick, not an
-// official rarity: it's a Legendary or Seraph weapon rebuilt with one part (the
-// barrel) forced onto an off-brand manufacturer, which is the same off-manufacturer
-// mismatch the game renders with a black name/background. Every entry below is one
-// of the two real top-tier bases that exist in BL2 (every base-game + DLC Legendary
-// and Seraph weapon, pulled straight from this toolkit's own verified gun database,
-// window.BL2GUNS) with its barrel swapped for a plain base-game barrel from a
-// different manufacturer. Every {t, b, m, p} here is built and round-trip verified
-// through this file's own real gunSerial()/findRef() — nothing here is invented.
+// official rarity — confirmed this session against a real, detailed community modding guide
+// (se7ensins "Learn BL2 Modding in 15 mins", fetched and read in full) plus corroborating threads
+// from the same community (se7ensins "How to create hybrids (black rarity)", Steam discussions).
+// What actually makes the game render a weapon's name black:
+//   - A Body from a manufacturer that doesn't match its Type/Balance/Manufacturer (the PRIMARY,
+//     historically-cited trigger — not Barrel, as an earlier version of this generator assumed).
+//   - A legendary/unique Barrel that likewise doesn't match Type/Balance/Manufacturer.
+//   - Any part belonging to a different WEAPON TYPE (e.g. a shotgun part on an SMG) — these don't
+//     render at all, but their stats still apply.
+//   - A Material outside the weapon's manufacturer/type (a different *grade* of material, even
+//     Legendary-grade material on a lower-rarity base, is explicitly fine and does NOT trigger it).
+//   - Assigning anything to Accessory #2 at all, independent of what's placed there — most weapon
+//     types have no native second accessory slot, so merely using it is already off-spec.
+// Every entry below swaps the barrel (the simplest, single-part trigger) onto a plain base-game
+// off-brand manufacturer, built from every base-game + DLC Legendary and Seraph weapon in this
+// toolkit's own verified gun database (window.BL2GUNS). Every {t, b, m, p} here is built and
+// round-trip verified through this file's own real gunSerial()/findRef() — nothing here is
+// invented. A second, optional "stack it in Accessory 2" pass (see the generator UI) duplicates
+// that same off-brand barrel part into the otherwise-unused Accessory #2 slot — per the modding
+// guide, a part placed in a slot it doesn't visually belong to ("Elemental, Accessory #1, and
+// Accessory #2 can hold hybrid parts with no visual change") still grants its stat bonuses, so
+// this is a documented way to apply the same barrel's bonus twice on one weapon. This can't be
+// verified against the live game from here, so it's offered as an opt-in, clearly labeled as
+// community-documented rather than a guaranteed effect.
 var BR_DB = [
   { cat: 'SMGs', name: 'Actualizer (off-frame Bandit)', baseRarity: 'Seraph', rc: { t: 'GD_Weap_SMG.A_Weapons.WT_SMG_Hyperion', b: 'GD_Orchid_RaidWeapons.SMG.Actualizer.Orchid_Seraph_Actualizer_Balance', m: 'GD_Manufacturers.Manufacturers.Hyperion', p: ['GD_Weap_SMG.Body.SMG_Body_Hyperion_VarC','GD_Weap_SMG.Grip.SMG_Grip_Hyperion','GD_Weap_SMG.Barrel.SMG_Barrel_Bandit','GD_Weap_SMG.Sight.SMG_Sight_Hyperion','GD_Weap_SMG.Stock.SMG_Stock_Hyperion','GD_Weap_SMG.elemental.SMG_Elemental_None','GD_Weap_SMG.Accessory.SMG_Accessory_Bayonet_1',null,'GD_Orchid_RaidWeapons.ManufacturerMaterials.Mat_Hyperion_1_Actualizer'] } },
   { cat: 'Launchers', name: 'Ahab (off-frame Bandit)', baseRarity: 'Seraph', rc: { t: 'GD_Weap_Launchers.A_Weapons.WT_Torgue_Launcher', b: 'GD_Orchid_RaidWeapons.RPG.Ahab.Orchid_Seraph_Ahab_Balance', m: 'GD_Manufacturers.Manufacturers.Torgue', p: ['GD_Weap_Launchers.Body.L_Body_Torgue_4','GD_Weap_Launchers.Grip.L_Grip_Torgue','GD_Weap_Launchers.Barrel.L_Barrel_Bandit','GD_Weap_Launchers.Sight.RL_Sight_Torgue','GD_Weap_Launchers.Exhaust.L_Exhaust_Torgue','GD_Weap_Launchers.elemental.RL_Elemental_None','GD_Weap_Launchers.Accessory.RL_Accessory_BodyMod_1_Mag',null,'GD_Orchid_RaidWeapons.ManufacturerMaterials.Mat_Torgue_1_Ahab'] } },
@@ -949,10 +1050,18 @@ function viewBlackRarity() {
       });
       function syncMissionVisibility() { missionSel.style.display = (dest.value === 'reward') ? '' : 'none'; }
       dest.addEventListener('change', syncMissionVisibility); syncMissionVisibility();
+      // Accessory #2 has no native part for any weapon in this list (every BR_DB entry's p[7] is
+      // null) and has nothing to do with rendering — per the community modding guide, a part can
+      // sit there purely to apply its stats a second time with no visual change. Opt-in and
+      // clearly labeled, since it can't be verified against the live game from here.
+      var stackAcc2 = h('input', { type: 'checkbox' });
       var btns = h('div', { class: 'row' }, h('label', { text: 'Deliver as' }), dest, missionSel,
+        h('label', { text: 'Stack barrel into Acc. 2', title: 'Also places the off-brand barrel part into the unused Accessory 2 slot, which some community guides report still applies its stat bonus a second time with no visual change. Unverified against the live game — opt-in only.' }), stackAcc2,
         h('button', { class: 'b s', text: 'Build', onclick: function () {
           try {
-            var ser = gunSerial(entry.rc, lvl.v, 0), code = codeOf(ser);
+            var rc = entry.rc;
+            if (stackAcc2.checked) { rc = { t: rc.t, b: rc.b, m: rc.m, p: rc.p.slice() }; rc.p[7] = rc.p[2]; }
+            var ser = gunSerial(rc, lvl.v, 0), code = codeOf(ser);
             out.textContent = '';
             var ta = h('textarea', { rows: 2, readonly: 'readonly', style: 'width:100%;margin:6px 0' }); ta.value = code; out.appendChild(ta);
             var abtns = h('div', { class: 'row' });
@@ -984,6 +1093,9 @@ function viewBlackRarity() {
     h('div', { class: 'mu', text: '"Mission reward" writes the gun into this save\'s own MissionPlaythroughData → PendingMissionRewards → PackedWeaponRewards field (confirmed against Gibbed\'s real Borderlands2.ProtoBufFormats source) — the same mechanism the game itself uses to hand out quest-reward weapons, attached to one of your own already-completed missions. This is how Black Rarity/hybrid guns actually load correctly on console, per the real reward-item path rather than an approximation.' }),
     h('div', { class: 'mu', text: '"Backpack" puts the item straight into your weapon backpack slots — fine on PC, and "Bank" stores it in the shared bank instead; either works on PC but is not the real reward-item mechanism, so prefer "Mission reward" for console.' }),
     (completedMissions.length ? null : h('div', { class: 'mu warn', text: 'No completed mission was found in the currently open save, so "Mission reward" has nothing to attach to yet — open a save with at least one finished mission, or use Backpack/Bank instead.' }))));
+  c.appendChild(h('div', { class: 'card' }, h('h2', { text: 'What actually makes a weapon "black"' }),
+    h('div', { class: 'mu', text: 'Confirmed this session against a real community modding guide (se7ensins "Learn BL2 Modding in 15 mins"), not assumed: a Body from a manufacturer that doesn\'t match the weapon\'s Type/Balance/Manufacturer is the primary historical trigger — not the barrel. A mismatched legendary/unique Barrel triggers it too (what every entry below uses, since it\'s the single simplest part to swap). A part from a different weapon type entirely never renders but still applies its stats. A Material from a different manufacturer or weapon type triggers it; a different material *grade* (even Legendary-grade material on a lower-rarity base) does not. And using Accessory #2 at all is its own separate trigger, whatever part goes there — most weapon types have no native second accessory slot.' }),
+    h('div', { class: 'mu', text: 'The same source documents Elemental, Accessory #1 and Accessory #2 as fully "silent" slots: a part placed there with the wrong type for that slot shows no visual change at all, but its stat bonuses are still reported to apply. The "Stack barrel into Acc. 2" checkbox above puts the same off-brand barrel into that otherwise-empty slot on that basis — it\'s a documented community technique, not something verified against a live copy of the game from here, so treat the doubled effect as reported rather than guaranteed.' })));
   return c;
 }
 
